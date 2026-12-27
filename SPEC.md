@@ -1,6 +1,6 @@
 # MacEmailAgent product specification
 
-MacEmailAgent monitors mail on a Mac, separates spam, highlights important messages and explains decisions. The app is for one local user with one or more accounts. [USER_REQUIREMENTS.md](USER_REQUIREMENTS.md) provides the acceptance scenarios. [STATUS.md](STATUS.md) records verification and unresolved issues.
+The primary job of MacEmailAgent is to sort spam in the background using a local model. Users can keep their existing email app. The second priority is answering questions about messages, summarizing new arrivals and explaining sorting decisions. Reading and organizing messages support review and correction. The app supports one local user with one or more accounts. [USER_REQUIREMENTS.md](USER_REQUIREMENTS.md) provides the acceptance scenarios. [STATUS.md](STATUS.md) records verification and unresolved issues.
 
 ## 1. Application lifecycle
 

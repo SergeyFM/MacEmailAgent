@@ -1,6 +1,6 @@
 # MacEmailAgent — user requirements
 
-I want a local assistant that looks after my mail in the background while I work. It should keep spam out of my inbox, learn from my corrections, identify important messages and report what needs my attention. I should be able to leave the main window closed and rely on the assistant to tell me when I need to act.
+My first priority is keeping spam out of my inbox while I continue using my usual email app. I want a local agent to sort incoming mail in the background and learn from my corrections. I also want to ask what new messages are about, which ones need attention and why a message went to Spam.
 
 ## A typical day
 

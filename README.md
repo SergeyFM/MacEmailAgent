@@ -1,8 +1,8 @@
 # MacEmailAgent
 
-MacEmailAgent is a native macOS mail client with a local assistant. It receives mail, moves spam, stars important messages and keeps a record of each decision.
+**MacEmailAgent sorts spam in the background on your Mac.** Keep using your usual email app. A local AI model checks incoming mail, moves spam to each account’s Spam folder and learns from your corrections.
 
-Closing the window keeps the app running. Click the envelope with three spores in the menu bar and choose **Open Mail** to return to your inbox. Quitting ends monitoring.
+You can also **ask the agent about your email**. Try “What are my new emails about?” for a short briefing, or “Why did you move #6A?” to review a specific decision.
 
 ![Illustrated tour of the timer, spam learning, email summaries and private reading](img/guide/overview.png)
 
@@ -26,13 +26,11 @@ open build/MacEmailAgent.app
 
 ![Local model setup with the server, profile and model picker](img/guide/models.png)
 
-## Read your Inbox
+## Sort spam in the background
 
-![The mail window with From and To, message details and Agent chat](img/guide/mail.png)
+Choose **Run now** for a single pass or turn on the timer for ongoing sorting. Close the window to let the agent work in the background. Use the menu bar envelope to reopen it. Quitting stops monitoring.
 
-The screenshots use fictional mail. Check **From** to show sender addresses only. Check **To** to show recipient addresses only. Uncheck either to prefer names. When a name is missing, the address stays visible. The two choices are saved independently. Click the header text to sort, drag its edge to resize or scroll horizontally to reach hidden columns.
-
-## How sorting works
+To correct a mistake, drag a message from Spam back to Inbox. To teach the agent about spam it missed, drag the message from Inbox to Spam. Other folder moves do not teach the agent.
 
 Run and the timer process messages with Done clear. Spam moves to the designated folder, important mail gets a star and ordinary mail stays in place. Successful processing checks Done. Open **Instructions** to edit the criteria and click **Save** once.
 
@@ -47,11 +45,7 @@ Click the magnifying glass in **Search or filter** and choose **Pending**. The s
 - For a fresh judgment after a manual correction, return the message to Inbox and choose **Request a fresh decision on next run**. This overrides the previous move for that review. The next verdict may move the message again.
 - If a download fails, the message stays pending. Sync, then run again. A model outage pauses classification until a later run.
 
-## Optional Telegram alerts
-
-Open **Settings → Telegram → Open BotFather**. Use `/newbot`, paste the token, then open the new bot and tap Start. Click **Verify bot and find chats**, choose a conversation and save. This lookup reads recent bot updates without sending a test message. If another client handles updates, enter the chat ID manually. Clear both fields to disconnect. Telegram delivery leaves this Mac. Important-mail alerts include the account and short message ID. Connection and model alerts include only service status and the account ID. Choose daily or weekly counts under **Alerts & reports**. Counts carry forward if delivery fails on every enabled channel.
-
-## Agent chat on Mac and Telegram
+## Ask the agent about your email
 
 Open **Chat** (⌘L) on the Mac. For phone access, use a dedicated bot, select your own private chat and enable **Allow Agent chat in this private chat** in Settings → Telegram. Save and send `/help`. The Mac must be awake with MacEmailAgent running. You can close the window and leave the sorting timer off.
 
@@ -70,6 +64,16 @@ Open **Chat** (⌘L) on the Mac. For phone access, use a dedicated bot, select y
 Replace 1A with a message’s short ID. Use one ID per action. Other questions, such as “Why was #1A moved?”, use the local model with read-only mail tools. Telegram replies may include private mail details. Phone requests and replies appear in the Mac transcript. Enable “Mirror Mac questions and replies to Telegram” to share new Mac exchanges and use recent conversation history on both devices. This may send private email details to your Telegram account. With mirroring off, Mac questions stay local and each Telegram question starts without transcript context.
 
 Only direct messages from the configured private account can trigger commands. The app ignores forwards, edits, group messages and messages older than ten minutes. Use one polling client per bot. Turn off the chat checkbox to keep alerts only.
+
+## Optional Telegram alerts
+
+Open **Settings → Telegram → Open BotFather**. Use `/newbot`, paste the token, then open the new bot and tap Start. Click **Verify bot and find chats**, choose a conversation and save. This lookup reads recent bot updates without sending a test message. If another client handles updates, enter the chat ID manually. Clear both fields to disconnect. Telegram delivery leaves this Mac. Important-mail alerts include the account and short message ID. Connection and model alerts include only service status and the account ID. Choose daily or weekly counts under **Alerts & reports**. Counts carry forward if delivery fails on every enabled channel.
+
+## Inspect a message
+
+![The mail window with From and To, message details and Agent chat](img/guide/mail.png)
+
+The screenshots use fictional mail. Check **From** to show sender addresses only. Check **To** to show recipient addresses only. Uncheck either to prefer names. When a name is missing, the address stays visible. The two choices are saved independently. Click the header text to sort, drag its edge to resize or scroll horizontally to reach hidden columns.
 
 ## Everyday use
 
