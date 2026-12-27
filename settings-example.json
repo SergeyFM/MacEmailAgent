@@ -1,0 +1,116 @@
+{
+  "schemaVersion": 1,
+  "accounts": [
+    {
+      "id": "example-account",
+      "host": "imap.example.com",
+      "port": 993,
+      "useTLS": true,
+      "username": "me@example.com",
+      "password": "",
+      "initialSyncLimit": 1500,
+      "trashFolderName": "Trash",
+      "sentFolderName": "Sent",
+      "spamFolderName": "",
+      "authMethod": "password",
+      "provider": "imap",
+      "oauth2TokenURL": "",
+      "oauth2ClientID": "",
+      "oauth2ClientSecret": "",
+      "oauth2RefreshToken": "",
+      "oauth2Scope": "",
+      "smtp": {
+        "enabled": false,
+        "host": "smtp.example.org",
+        "port": 587,
+        "tls": "starttls",
+        "auth": "plain",
+        "user": "me@example.org",
+        "password": "",
+        "fromAddress": "me@example.org",
+        "timeoutSeconds": 120
+      }
+    }
+  ],
+  "llm": {
+    "baseURL": "http://127.0.0.1:1235/v1",
+    "model": "Qwen4-35B-A3B-OUnc-oQ6e-splash",
+    "apiKey": "",
+    "autoRun": false,
+    "agentTickSeconds": 45,
+    "maxToolSteps": 6,
+    "requestTimeoutSeconds": 300,
+    "timerStart": "off",
+    "activeProfileID": "qwen4",
+    "profiles": [
+      {
+        "id": "qwen4",
+        "name": "oMLX Qwen4 Splash",
+        "baseURL": "http://127.0.0.1:1235/v1",
+        "model": "Qwen4-35B-A3B-OUnc-oQ6e-splash",
+        "apiKey": ""
+      },
+      {
+        "id": "qwen38",
+        "name": "oMLX Qwen3.8 Splash",
+        "baseURL": "http://127.0.0.1:1235/v1",
+        "model": "Qwen3.8-27B-U-ORtr-8bit-splash",
+        "apiKey": ""
+      }
+    ]
+  },
+  "classification": {
+    "seedLimit": 200,
+    "spamThresholdHigh": 0.9,
+    "spamThresholdLow": 0.1,
+    "minExamplesForHeuristic": 10,
+    "fewShotExamples": 3
+  },
+  "prompts": {
+    "spamPrompt": "Identify unsolicited advertising, scams and misleading bulk mail. Keep legitimate correspondence.",
+    "importancePrompt": "Flag messages needing personal attention, such as a deadline, an invoice or a direct request.",
+    "dailyReportPrompt": "Write a short daily email report. You are given counts only: {{new_messages}}, {{spam_detected}}, {{spam_moved}}, {{important_flagged}}, {{errors}}. Two or three sentences, friendly, no lists of messages."
+  },
+  "notifications": {
+    "enabled": true,
+    "playSound": true,
+    "telegramBotToken": "",
+    "telegramChatID": "",
+    "telegramBaseURL": "https://api.telegram.org",
+    "dailyReportEnabled": true,
+    "dailyReportHour": 9,
+    "dailyReportMinute": 0,
+    "reportPeriod": "daily",
+    "weeklyDay": 2
+  },
+  "logging": {
+    "level": "info",
+    "maxSizeMB": 10,
+    "categories": [
+      "app",
+      "imap",
+      "llm",
+      "agent",
+      "mail",
+      "learning",
+      "notify",
+      "telegram",
+      "errors",
+      "ui",
+      "settings",
+      "smoke",
+      "guard"
+    ],
+    "logAgentPass": true
+  },
+  "uiLayout": {
+    "columnWidth1": 190,
+    "columnWidth2": 560,
+    "chatHeight": 240,
+    "logHeight": 200
+  },
+  "tlsIgnoreCertErrors": false,
+  "readingViewMode": "htmlLocal",
+  "fromEmailFirst": false,
+  "toEmailOnly": false
+}

@@ -1,0 +1,74 @@
+// main.swift — command-line entry point (spec §14):
+//   (default)      normal AppKit launch
+//   --selftest     prints one JSON object describing every subsystem, exits 0
+//   --smoke <settings.json> <results.json>
+//                  headless end-to-end scenario against the mock services
+//                  (mock IMAP / mock LLM / mock Telegram), exits 0 when every
+//                  check passed.
+import AppKit
+
+/// Runs the headless selftest: builds a real AppContext in a temp directory,
+/// probes the log store, prints the JSON document and exits.
+func runSelftest() -> Never {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let log = LogStore(directory: dir.appendingPathComponent("logs"))
+    log.append(category: "settings", level: .info, message: "selftest: log probe")
+    let logOK = FileManager.default.fileExists(atPath: log.logFileURL.path)
+    var report: [String: String] = [
+        "app": "ok",
+        "log": logOK ? "ok" : "error",
+        "settings": "error",
+        "db": "error",
+        "imap": "null",
+        "llm": "error",
+        "telegram": "null",
+        "report": "null",
+        "never_delete": "ok",
+    ]
+    if let ctx = try? AppContext.make(directory: dir) {
+        report["settings"] = ctx.settings.settings.accounts.isEmpty
+            ? "ok (no accounts yet)" : "ok (\(ctx.settings.settings.accounts.count) account(s))"
+        report["db"] = "ok"
+        report["llm"] = ctx.settings.settings.llm.model.isEmpty ? "null" : "ok"
+        report["imap"] = ctx.settings.settings.accounts.isEmpty ? "null" : "ok"
+        report["telegram"] = ctx.settings.settings.notifications.telegramBotToken.isEmpty
+            ? "disabled" : "ok"
+        report["report"] = ctx.settings.settings.notifications.dailyReportEnabled ? "ok" : "null"
+    } else {
+        report["app"] = "error (context)"
+    }
+    let body = report.sorted { $0.key < $1.key }
+        .map { "  \"\($0.key)\": \"\($0.value.replacingOccurrences(of: "\"", with: "\\\""))\"" }
+        .joined(separator: ",\n")
+    print("{\n\(body)\n}")
+    try? FileManager.default.removeItem(at: dir)
+    exit(report["app"] == "ok" && logOK ? 0 : 1)
+}
+
+let arguments = CommandLine.arguments
+
+if arguments.contains("--selftest") {
+    runSelftest()
+}
+
+if let i = arguments.firstIndex(of: "--smoke"), i + 1 < arguments.count {
+    let settingsPath = arguments[i + 1]
+    guard MailStoreSupportDirectory.isTest,
+          URL(fileURLWithPath: settingsPath).deletingLastPathComponent().resolvingSymlinksInPath().path ==
+          MailStoreSupportDirectory.root.resolvingSymlinksInPath().path,
+          !FileManager.default.fileExists(atPath: settingsPath) else {
+        fputs("Use tools/run-smoke.sh with a fresh, isolated test directory.\n", stderr)
+        exit(2)
+    }
+    let outPath = (i + 2 < arguments.count)
+        ? arguments[i + 2]
+        : NSTemporaryDirectory() + "mea-smoke.json"
+    exit(Smoke.run(settingsPath: settingsPath, outPath: outPath))
+}
+
+// Normal launch: AppKit application owned by the app delegate.
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+app.run()

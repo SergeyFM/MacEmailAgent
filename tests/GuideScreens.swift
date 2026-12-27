@@ -1,0 +1,61 @@
+import AppKit
+
+/// Capture only the test window. Never load a live account.
+@main struct GuideScreens {
+    @MainActor static func main() async throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.appearance = NSAppearance(named: .aqua)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ctx = try AppContext.make(directory: dir)
+        try ctx.settings.update {
+            $0.accounts = [AccountSettings(id: "Studio", host: "imap.example.org", username: "team@example.org")]
+            $0.uiLayout.columnWidth1 = 212
+            $0.uiLayout.columnWidth2 = 725
+            $0.readingViewMode = "text"
+            $0.llm.autoRun = false
+        }
+        let rows = [("Mina Park","Launch checklist"),("Design team","Updated colour palette"),("Jules West","Studio keys"),("City Library","Book pickup reminder"),("Mika Chen","Revised print estimate"),("Alex Morgan","Thursday workshop"),("Studio Notes","September digest"),("Casey Lee","Proofs ready for review"),("North Books","Order confirmed"),("Facilities","New bike storage"),("Drew Gray","Agenda for Monday"),("Team Atlas","Research notes")]
+        for folder in ["INBOX","Archive","Drafts","Junk","Sent","Trash"] {
+            try ctx.store.upsertMailbox(accountID: "Studio", name: folder, attributes: "", uidvalidity: 1, lastUID: rows.count)
+        }
+        for (i,pair) in rows.enumerated() {
+            var m = MailMessage(accountID: "Studio", uid: rows.count-i, mailbox: "INBOX", subject: pair.1, sender: "team\(i)@example.org", senderName: pair.0, to: "Studio <studio@example.org>", date: "Thu, 17 Sep 2026 \(18-i):30:00 +0000", bodyText: "Hello Studio,\n\nThe new catalogue is ready for print. Can you review the final proofs by Thursday at noon?\n\nPlease check\n\n• Cover and spine colours\n• Page numbers in the index\n• Delivery address for the first batch\n\nI’ll send the approved files to the printer on Friday.\n\nThank you,\nMina")
+            m.flags = [0,4,7].contains(i) ? ["\\Flagged"] : []
+            m.agentDone = i != 1 && i != 2
+            try ctx.store.upsertMessage(m)
+        }
+        try ctx.store.addChatMessage(role: "user", content: "What are my new emails about?")
+        try ctx.store.addChatMessage(role: "assistant", content: "#10 Mina needs your approval on the catalogue proofs by Thursday at noon.\n#11 The design team shared a revised palette.\n#12 Jules has an update on the studio keys.")
+        let window = NSWindow(contentRect: NSRect(x:0,y:0,width:1340,height:760), styleMask: [.titled,.resizable,.closable,.miniaturizable], backing:.buffered,defer:false)
+        let main = MainViewController(ctx: ctx)
+        window.title = "MacEmailAgent"
+        window.contentViewController = main
+        window.setContentSize(NSSize(width:1340,height:760))
+        window.center()
+        app.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        func shot(_ name: String) async throws {
+            try await Task.sleep(nanoseconds: 950_000_000)
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath:"/usr/sbin/screencapture")
+            proc.arguments = ["-x","-o","-l\(window.windowNumber)","img/guide/\(name).png"]
+            try proc.run()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+        }
+        try await Task.sleep(nanoseconds: 600_000_000)
+        main.toggleChatPanelFromMenu()
+        try await shot("mail")
+        let settings = SettingsPaneController(ctx:ctx)
+        window.toolbar = nil
+        window.title = "Settings"
+        window.contentViewController = settings
+        window.setContentSize(NSSize(width:990,height:680))
+        func tree(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(tree) }
+        tree(settings.view).compactMap { $0 as? NSTableView }.first?.selectRowIndexes([1],byExtendingSelection:false)
+        try await shot("models")
+        window.orderOut(nil)
+    }
+}
