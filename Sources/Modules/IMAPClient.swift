@@ -397,9 +397,7 @@ actor IMAPClient {
             .replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
-    /// APPEND with a literal body — the Sent copy after an SMTP submission
-    /// (delete/sending sprint). Handles the server continuation request
-    /// ("+ …") and the immediate tagged completion alike.
+    /// Seed a mock mailbox with a literal message in smoke tests.
     @discardableResult
     func append(mailbox: String, flags: [String] = [], literal: String) async throws -> [String] {
         await acquireConnection()

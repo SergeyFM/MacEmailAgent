@@ -1,6 +1,6 @@
 import Foundation
 
-/// Opt-in read-only integration test. No Run, tools, SMTP or Telegram.
+/// Opt-in read-only integration test. No Run, tools or Telegram.
 @main
 struct LivePreview {
     static func main() async {

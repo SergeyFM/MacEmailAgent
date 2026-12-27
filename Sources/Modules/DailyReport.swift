@@ -39,7 +39,7 @@ final class DailyReport {
     @discardableResult
     func run(force: Bool = false) async throws -> String {
         let pairs = ["new_messages", "spam_moved", "important_flagged"].map { ($0, store.counter($0)) }
-        let rendered = "New: \(pairs[0].1) · Spam: \(pairs[1].1) · Important: \(pairs[2].1)"
+        let rendered = "New: \(pairs[0].1) · Spam: \(pairs[1].1) · Attention: \(pairs[2].1)"
         let n = settings.settings.notifications
         let weekly = n.reportPeriod == "weekly"
         let key = periodKey(Date())

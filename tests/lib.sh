@@ -26,10 +26,10 @@ boot_mocks() {
   # every case starts from the same mail.
   python3 "$ROOT/tools/make_fixture.py" "$SMOKE_FIXTURE" >/dev/null
   # These ports belong to the fixture. Never stop an unrelated process.
-  for port in 19930 19931 19932 19933 19934 19935 19936; do
+  for port in 19930 19931 19932 19935 19936; do
     if nc -z 127.0.0.1 "$port" 2>/dev/null; then echo "Test port $port already in use" >&2; exit 1; fi
   done
-  for m in mock_imap mock_llm mock_telegram mock_smtp mock_pop3 mock_oauth; do
+  for m in mock_imap mock_llm mock_telegram mock_pop3 mock_oauth; do
     python3 "$ROOT/tools/$m.py" >/dev/null 2>>"/tmp/mea-mock-${m}.err" &
     MOCK_PIDS+=($!)
   done

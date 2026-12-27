@@ -10,14 +10,12 @@ import Foundation
 protocol ProviderCapabilities {
     var canFlag: Bool { get }
     var canMove: Bool { get }
-    var canAppend: Bool { get }
     var canExpunge: Bool { get }
 }
 
 struct IMAPCapabilities: ProviderCapabilities {
     let canFlag = true
     let canMove = true
-    let canAppend = true
     let canExpunge = true
     init() {}
 }
@@ -25,7 +23,6 @@ struct IMAPCapabilities: ProviderCapabilities {
 struct POP3Capabilities: ProviderCapabilities {
     let canFlag = false
     let canMove = false
-    let canAppend = false
     let canExpunge = true   // DELE is part of the protocol
     init() {}
 }
@@ -59,7 +56,6 @@ protocol MailboxProvider: AnyObject {
 
     func store(uids: [Int], add: [String], remove: [String], silent: Bool) async throws
     func copy(uids: [Int], to mailbox: String) async throws -> Int?
-    func append(mailbox: String, flags: [String], literal: String) async throws -> [String]
     func expunge() async throws
 }
 
@@ -72,9 +68,6 @@ extension MailboxProvider {
     }
     func copy(uids: [Int], to mailbox: String) async throws -> Int? {
         throw MailboxError.notSupported("COPY")
-    }
-    func append(mailbox: String, flags: [String], literal: String) async throws -> [String] {
-        throw MailboxError.notSupported("APPEND")
     }
     func expunge() async throws {
         throw MailboxError.notSupported("EXPUNGE")

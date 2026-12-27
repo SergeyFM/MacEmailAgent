@@ -1,10 +1,10 @@
 // POP3Client.swift — the second MailboxProvider (provider sprint, SPEC §1:
 // "architecturally easy to add other later"). RFC 1939 line protocol on
-// Network.framework, same plumbing as SMTPClient: banner, USER/PASS, STAT,
+// Network.framework: banner, USER/PASS, STAT,
 // LIST, UIDL, RETR, DELE, QUIT.
 //
 // POP3 is read-mostly: no folders (single INBOX), no server-side flags, no
-// COPY/APPEND — the provider advertises that through POP3Capabilities and
+// COPY — the provider advertises that through POP3Capabilities and
 // SyncEngine skips those writes instead of failing. Server uids are strings
 // (UIDL); the store keys messages by Int uid, so a UIDL ↔ Int map is kept
 // through the injected uidLookup/uidRecord closures (persisted in meta by

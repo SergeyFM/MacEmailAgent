@@ -3,7 +3,7 @@
 // X (save/discard prompt when dirty) + Import/Export/Save; sidebar sections;
 // draft → validate → save with validation issues shown live; accounts, LLM &
 // agent (timer on/off), prompts, notifications & Telegram, logging,
-// classification, sending. MainViewController hosts `view`.
+// classification. MainViewController hosts `view`.
 
 import AppKit
 
@@ -11,21 +11,25 @@ final class SettingsPaneController: NSViewController {
     let ctx: AppContext
     /// Invoked by the header X (after the save/discard prompt when dirty).
     var onClose: (() -> Void)?
+    var onInspect: ((LearningInspector.Agent) -> Void)?
+    private weak var compactButton: NSButton?
+    private weak var compactionLabel: NSTextField?
+    private var compacting = false
 
     enum Section: Int, CaseIterable {
         case accounts, llm, classification, prompts, notifications, telegram, guardrails, logging
         var title: String {
-            ["Mailboxes", "Local models", "Sorting & learning", "Instructions", "Alerts & reports", "Telegram", "Privacy filters", "Activity log"][rawValue]
+            ["Mailboxes", "Local models", "Sorting & learning", "Agents", "Alerts & reports", "Telegram", "Privacy filters", "Activity log"][rawValue]
         }
         var symbol: String {
-            ["envelope", "cpu", "tray.full", "text.alignleft", "bell", "paperplane", "hand.raised", "list.bullet.rectangle"][rawValue]
+            ["envelope", "cpu", "tray.full", "person.3", "bell", "paperplane", "hand.raised", "list.bullet.rectangle"][rawValue]
         }
         var summary: String {
-            ["Connect an account, check its folders and set up sending.",
+            ["Connect an account and choose its folders. MacEmailAgent does not send email.",
              "Choose one model for sorting, learning and chat. Mail stays on this Mac.",
              "Choose when the assistant runs and how it uses past decisions.",
-             "Edit the criteria the local model uses. Save applies both instructions.",
-             "Choose desktop alerts and schedule a summary of new, spam and important mail.",
+             "Statistics cover all saved accounts. Hover over a number for details.",
+             "Choose desktop alerts and schedule a summary of new mail, spam and mail needing attention.",
              "Connect a bot to receive alerts and scheduled reports in a chat.",
              "Filter sensitive details and suspicious instructions before local analysis. Original mail is unchanged.",
              "Choose which events appear in the log and how much history to keep."][rawValue]
@@ -227,6 +231,7 @@ final class SettingsPaneController: NSViewController {
         generation = UUID()
         popupRows.removeAll()
         promptCommits.removeAll()
+        metrics.removeAll()
         let title = NSTextField(labelWithString: section.title)
         title.font = .systemFont(ofSize: 23, weight: .bold)
         contentStack.addArrangedSubview(title)
@@ -283,7 +288,7 @@ final class SettingsPaneController: NSViewController {
             }
             guard let box = card else { continue }
             box.addArrangedSubview(row)
-            if row is NSScrollView || row is NSTextField && row.identifier == nil {
+            if row.identifier?.rawValue == "statistics" || row is NSScrollView || row is NSTextField && row.identifier == nil {
                 row.widthAnchor.constraint(equalTo: box.widthAnchor, constant: -36).isActive = true
             }
         }
@@ -430,7 +435,7 @@ final class SettingsPaneController: NSViewController {
                 self.selectedAccountIndex = idx
                 self.rebuildSection()
             })
-        } else { hint("Add your first mailbox to start receiving mail. You can set up sending later.") }
+        } else { hint("Add your first mailbox to start receiving mail.") }
         contentStack.addArrangedSubview(NSStackView(views: [add, remove]))
         guard draft.accounts.indices.contains(selectedAccountIndex) else { return }
         let idx = selectedAccountIndex
@@ -482,10 +487,8 @@ final class SettingsPaneController: NSViewController {
             contentStack.addArrangedSubview(labeledPopup("Sent folder", sent, a.sentFolderName) { [weak self] in self?.draft.accounts[idx].sentFolderName = $0 })
         }
         }
-        contentStack.addArrangedSubview(sectionLabel("Outgoing mail"))
-        appendSMTPRows(accountIndex: idx)
         contentStack.addArrangedSubview(sectionLabel("Certificate verification"))
-        hint("This exception applies to every account, including outgoing mail. Leave it off unless you understand the risk of interception.")
+        hint("This exception applies to every account. Leave it off unless you understand the risk of interception.")
         contentStack.addArrangedSubview(labeledCheck("Allow invalid certificates for all accounts", draft.tlsIgnoreCertErrors) { [weak self] in self?.draft.tlsIgnoreCertErrors = $0 })
     }
 
@@ -612,39 +615,153 @@ final class SettingsPaneController: NSViewController {
         })
     }
 
-    /// The SMTP submission rows for one account (v0.22.0): the Sending
-    /// section and the Accounts form share them so receive and send
-    /// settings live together per mailbox.
-    private func appendSMTPRows(accountIndex si: Int) {
-        let smtp = draft.accounts[si].smtp
-        contentStack.addArrangedSubview(labeledCheck("Enable sending via SMTP", smtp.enabled) { [weak self] v in
+    @objc private func inspectAgent(_ button: NSButton) {
+        if let agent = LearningInspector.Agent(rawValue: button.tag) { onInspect?(agent) }
+    }
+
+    private func compactionStatus() -> String {
+        if compacting { return "Analyzing all saved learning examples…" }
+        do { return try ctx.learning.lastCompaction()?.summary ?? "No analysis yet." }
+        catch { return "Could not read the previous analysis." }
+    }
+
+    @objc private func compactLearning(_ button: NSButton) {
+        guard !compacting else { return }
+        compacting = true
+        button.isEnabled = false
+        compactionLabel?.stringValue = compactionStatus()
+        let learning = ctx.learning
+        Task { [weak self] in
+            let result = await Task.detached(priority: .utility) { try learning.compact() }.result
             guard let self else { return }
-            if v {
-                let address = self.draft.accounts[si].username
-                if smtp.user.isEmpty { self.draft.accounts[si].smtp.user = address }
-                if smtp.fromAddress.isEmpty && address.contains("@") { self.draft.accounts[si].smtp.fromAddress = address }
+            self.compacting = false
+            self.compactButton?.isEnabled = true
+            switch result {
+            case .success(let report):
+                self.compactionLabel?.stringValue = report.summary
+                self.refreshAgentStatistics()
+            case .failure(let error): self.compactionLabel?.stringValue = "Analysis failed. \(error)"
             }
-            self.draft.accounts[si].smtp.enabled = v
-            self.rebuildSection()
-        })
-        guard smtp.enabled else { return }
-        contentStack.addArrangedSubview(labeledField("host", smtp.host, width: 200) { [weak self] v in self?.draft.accounts[si].smtp.host = v })
-        contentStack.addArrangedSubview(labeledStepper("port", smtp.port, min: 1, max: 65535) { [weak self] v in self?.draft.accounts[si].smtp.port = Int(v) })
-        contentStack.addArrangedSubview(labeledPopup("TLS", ["starttls", "implicit", "none"], smtp.tls) { [weak self] v in self?.draft.accounts[si].smtp.tls = v })
-        contentStack.addArrangedSubview(labeledPopup("auth", ["plain", "login", "oauth2"], smtp.auth) { [weak self] v in self?.draft.accounts[si].smtp.auth = v })
-        contentStack.addArrangedSubview(labeledField("user", smtp.user, width: 200) { [weak self] v in self?.draft.accounts[si].smtp.user = v })
-        contentStack.addArrangedSubview(labeledField("password", smtp.password, width: 200) { [weak self] v in self?.draft.accounts[si].smtp.password = v })
-        contentStack.addArrangedSubview(labeledField("from address", smtp.fromAddress, width: 200) { [weak self] v in self?.draft.accounts[si].smtp.fromAddress = v })
-        contentStack.addArrangedSubview(labeledStepper("timeout (s)", smtp.timeoutSeconds, min: 10, max: 600) { [weak self] v in self?.draft.accounts[si].smtp.timeoutSeconds = Int(v) })
+        }
+    }
+
+    private var metrics: [LearningInspector.Agent: [NSTextField]] = [:]
+    private var statisticsRequest = UUID()
+
+    private func statisticsRow(_ agent: LearningInspector.Agent, characters: Int) -> NSStackView {
+        var items = agent == .assistant ? [
+            ("Your messages", "Saved chat messages from you."),
+            ("Assistant posts", "Saved replies and updates from the assistant."),
+            ("Chat size", "Text of all saved chat messages, excluding database overhead.")
+        ] : [
+            ("Feedback", "All saved examples for this agent, excluding its own predictions."),
+            ("Usable rules", "Current patterns eligible to match mail when personalization is on."),
+            ("Mixed", "Current patterns with feedback on both sides, including withheld patterns."),
+            ("Overrides", "Usable rules with a manual correction.")
+        ]
+        items.append(("Prompt chars", "Characters in the editable instructions below, including unsaved edits."))
+        let row = NSStackView()
+        row.identifier = NSUserInterfaceItemIdentifier("statistics")
+        row.orientation = .horizontal
+        row.distribution = .fillEqually
+        row.spacing = 4
+        metrics[agent] = items.enumerated().map { index, item in
+            let value = NSTextField(labelWithString: index == items.count - 1 ? characters.formatted() : "…")
+            value.identifier = NSUserInterfaceItemIdentifier(agent.name + "." + item.0)
+            value.font = .monospacedDigitSystemFont(ofSize: 17, weight: .semibold)
+            value.toolTip = item.1
+            value.setAccessibilityLabel(item.0)
+            let label = NSTextField(labelWithString: item.0)
+            label.font = .systemFont(ofSize: 11)
+            label.textColor = .secondaryLabelColor
+            label.toolTip = item.1
+            let tile = NSStackView(views: [value, label])
+            tile.orientation = .vertical
+            tile.alignment = .centerX
+            tile.spacing = 2
+            row.addArrangedSubview(tile)
+            return value
+        }
+        return row
+    }
+
+    func refreshAgentStatistics() {
+        guard !metrics.isEmpty else { return }
+        let learning = ctx.learning
+        let request = UUID()
+        statisticsRequest = request
+        Task { [weak self] in
+            let result = await Task.detached(priority: .utility) { try learning.statistics() }.result
+            guard let self, self.statisticsRequest == request else { return }
+            for (agent, fields) in self.metrics {
+                switch result {
+                case .success(let stats):
+                    let values: [String]
+                    if agent == .assistant {
+                        values = [stats.userMessages.formatted(), stats.assistantMessages.formatted(),
+                                  ByteCountFormatter.string(fromByteCount: Int64(stats.chatBytes), countStyle: .file)]
+                    } else {
+                        let counts = stats.learning[agent == .spam ? .spam : .stars] ?? .init()
+                        values = [counts.feedback, counts.eligible, counts.mixed, counts.corrected].map { $0.formatted() }
+                        fields[2].textColor = counts.mixed > 0 ? .systemOrange : .labelColor
+                    }
+                    for (field, value) in zip(fields, values) { field.stringValue = value }
+                case .failure(let error):
+                    for field in fields.dropLast() {
+                        field.stringValue = "—"
+                        field.toolTip = error.localizedDescription
+                    }
+                }
+            }
+        }
     }
 
     private func buildPromptsSection() {
+        contentStack.addArrangedSubview(sectionLabel("Learning compaction"))
+        let run = NSButton(title: "Analyze and compact all learning", target: self, action: #selector(compactLearning(_:)))
+        compactButton = run
+        run.isEnabled = !compacting
+        contentStack.addArrangedSubview(run)
+        let status = NSTextField(wrappingLabelWithString: compactionStatus())
+        status.font = .systemFont(ofSize: 12, weight: .medium)
+        status.preferredMaxLayoutWidth = 500
+        status.textColor = .secondaryLabelColor
+        compactionLabel = status
+        contentStack.addArrangedSubview(status)
+        contentStack.addArrangedSubview(labeledCheck("Compact learning daily", draft.prompts.compactDaily) { [weak self] in self?.draft.prompts.compactDaily = $0 })
+        let hours = (0..<24).map { String(format: "%02d:00", $0) }
+        contentStack.addArrangedSubview(labeledPopup("Local time", hours, hours[draft.prompts.compactHour]) { [weak self] in
+            self?.draft.prompts.compactHour = hours.firstIndex(of: $0) ?? 3
+        })
+        hint("Compares all saved feedback separately for each account and agent. Merges overlapping patterns and preserves manual rules, instructions and history. Automatic compaction and catch-up require the agent timer to be on. Manual analysis works anytime.")
+
         for (title, keyPath) in [
-            ("Spam prompt", \PromptSettings.spamPrompt),
-            ("Importance prompt", \PromptSettings.importancePrompt),
+            ("Spam agent", \PromptSettings.spamPrompt),
+            ("Stars agent", \PromptSettings.importancePrompt),
+            ("Assistant agent", \PromptSettings.assistantPrompt),
         ] {
             contentStack.addArrangedSubview(sectionLabel(title))
+            let agent: LearningInspector.Agent = keyPath == \PromptSettings.spamPrompt ? .spam :
+                (keyPath == \PromptSettings.importancePrompt ? .stars : .assistant)
             let value = draft.prompts[keyPath: keyPath].replacingOccurrences(of: #"Reply with JSON:\s*\{"verdict":[^}]+\}\."#, with: "", options: .regularExpression)
+            contentStack.addArrangedSubview(statisticsRow(agent, characters: value.count))
+            switch keyPath {
+            case \PromptSettings.spamPrompt:
+                contentStack.addArrangedSubview(labeledCheck("Move detected spam automatically", draft.prompts.moveSpam) { [weak self] in self?.draft.prompts.moveSpam = $0 })
+                contentStack.addArrangedSubview(labeledCheck("Use learned spam and legitimate mail patterns", draft.prompts.learnSpam) { [weak self] in self?.draft.prompts.learnSpam = $0 })
+                hint("Turn off automatic moves to record recommendations in decision history. Spam takes priority over stars.")
+            case \PromptSettings.importancePrompt:
+                contentStack.addArrangedSubview(labeledCheck("Set Attention stars and send alerts automatically", draft.prompts.applyStars) { [weak self] in self?.draft.prompts.applyStars = $0 })
+                contentStack.addArrangedSubview(labeledCheck("Use learned attention preferences", draft.prompts.learnStars) { [weak self] in self?.draft.prompts.learnStars = $0 })
+                hint("Turn off automatic stars for recommendations only. Manual stars stay under your control.")
+            default:
+                contentStack.addArrangedSubview(labeledCheck("Use recent conversation for follow-up questions", draft.prompts.chatHistory) { [weak self] in self?.draft.prompts.chatHistory = $0 })
+                contentStack.addArrangedSubview(labeledStepper("Briefing messages per account", draft.prompts.briefingSize, min: 1, max: 12) { [weak self] in self?.draft.prompts.briefingSize = Int($0) })
+                hint("Set the style and priorities for chat and summaries. Mail tools are read-only. Explicit commands remain available.")
+            }
+            let inspect = NSButton(title: "Inspect " + title + "…", target: self, action: #selector(inspectAgent(_:)))
+            inspect.tag = agent.rawValue
+            contentStack.addArrangedSubview(inspect)
             let tv = NSTextView()
             tv.string = value
             tv.isRichText = false
@@ -655,7 +772,7 @@ final class SettingsPaneController: NSViewController {
             scroll.documentView = tv
             scroll.hasVerticalScroller = true
             scroll.translatesAutoresizingMaskIntoConstraints = false
-            scroll.heightAnchor.constraint(equalToConstant: 145).isActive = true
+            scroll.heightAnchor.constraint(equalToConstant: 102).isActive = true
             // v0.25.4: a bezel around each prompt field so it reads as one
             // editable box — bare textviews against the pane's background
             // left users guessing where the field started and ended.
@@ -665,12 +782,13 @@ final class SettingsPaneController: NSViewController {
             let bridge = Bridge(self); bridge.stringAction = { [weak self] v in self?.draft.prompts[keyPath: keyPath] = v }
             bindings.append(bridge)
             tv.delegate = self
-            promptCommits[title] = (tv, keyPath, bridge)
+            promptCommits[agent] = (tv, keyPath, bridge)
             contentStack.addArrangedSubview(scroll)
         }
+        refreshAgentStatistics()
     }
 
-    private var promptCommits: [String: (NSTextView, WritableKeyPath<PromptSettings, String>, Bridge)] = [:]
+    private var promptCommits: [LearningInspector.Agent: (NSTextView, WritableKeyPath<PromptSettings, String>, Bridge)] = [:]
 
     private weak var commandToggle: NSButton?
     private weak var mirrorToggle: NSButton?
@@ -711,7 +829,7 @@ final class SettingsPaneController: NSViewController {
         mirrorToggle?.isEnabled = n.telegramCommandsSince != nil
         hint("Mirroring shares new Mac exchanges and uses recent chat history for follow-up questions on both devices. Replies may include private email details.")
         hint("Allows this Telegram account to ask about mail, sync, run the agent, move spam and change stars. Replies can contain private mail. Send /help while the Mac app is running.")
-        hint("Save with a token and chat ID to enable delivery. Clear both to disconnect. Important alerts include the account and message ID. Connection and model alerts include only service status and account ID. Reports contain counts.")
+        hint("Save with a token and chat ID to enable delivery. Clear both to disconnect. Attention alerts include account, message ID, sender, subject and reason. Connection and model alerts include only service status and account ID. Reports contain counts.")
         contentStack.addArrangedSubview(sectionLabel("Advanced"))
         contentStack.addArrangedSubview(labeledField("Telegram API URL", n.telegramBaseURL) { [weak self] in self?.draft.notifications.telegramBaseURL = $0 })
     }
@@ -855,12 +973,12 @@ final class SettingsPaneController: NSViewController {
         buildSchedule()
         hint("Sync only receives mail. Run and the timer sort messages with Done unchecked. Closing the window keeps the timer running.")
         contentStack.addArrangedSubview(sectionLabel("What happens to each message"))
-        hint("Spam moves to the account’s Spam folder. Important mail stays in place and gets a star. Ordinary mail stays in place. Successful decisions check Done.")
-        hint("Clear Done to ask for a new decision. Edit Instructions to change what counts as spam or important.")
+        hint("Spam moves to the account’s Spam folder. Mail needing attention gets an Attention star. Ordinary mail stays in place. Successful decisions check Done.")
+        hint("Clear Done to ask for a new decision. Click a star without teaching. Use Set star (learn) or Remove star (learn) to teach attention preferences.")
         contentStack.addArrangedSubview(sectionLabel("Learning from corrections"))
-        hint("Move with Learn to teach a pattern. Move Once makes a single exception. Changing a star gives feedback on importance.")
-        contentStack.addArrangedSubview(labeledStepper("Examples per category", draft.classification.fewShotExamples, min: 0, max: 10) { [weak self] in self?.draft.classification.fewShotExamples = Int($0) })
-        hint("Show this many recent examples per category. Zero also excludes saved lessons. More examples use more model context.")
+        hint("Move with Learn to teach a pattern. Move Once makes a single exception. Only star actions marked (learn) teach attention preferences.")
+        contentStack.addArrangedSubview(labeledStepper("Patterns per agent", draft.classification.fewShotExamples, min: 0, max: 10) { [weak self] in self?.draft.classification.fewShotExamples = Int($0) })
+        hint("Only matching patterns are used. Zero pauses personalization. Review patterns and correction history under Learning in the mail window.")
         contentStack.addArrangedSubview(labeledStepper("Messages per folder", draft.classification.seedLimit, min: 1, max: 100000) { [weak self] in self?.draft.classification.seedLimit = Int($0) })
         hint("Only used when you choose Learn from current mailbox. This limits how many recent messages the assistant examines in each folder. Changing it does not start learning.")
     }
@@ -976,6 +1094,7 @@ final class SettingsPaneController: NSViewController {
             d.llm.baseURL = profile.baseURL
             d.llm.model = profile.model
             d.llm.apiKey = profile.apiKey
+            d.uiLayout.folderSorts = live.uiLayout.folderSorts
             d.uiLayout.windowX = live.uiLayout.windowX
             d.uiLayout.windowY = live.uiLayout.windowY
             d.uiLayout.windowWidth = live.uiLayout.windowWidth
@@ -1066,7 +1185,8 @@ extension SettingsPaneController: NSTextFieldDelegate, NSTextViewDelegate {
         refreshSaveState()
     }
     func textDidChange(_ notification: Notification) {
-        if let tv = notification.object as? NSTextView, let entry = promptCommits.values.first(where: { $0.0 === tv }) {
+        if let tv = notification.object as? NSTextView, let (agent, entry) = promptCommits.first(where: { $0.value.0 === tv }) {
+            metrics[agent]?.last?.stringValue = tv.string.count.formatted()
             draft.prompts[keyPath: entry.1] = tv.string
         }
         refreshSaveState()

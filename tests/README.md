@@ -2,6 +2,15 @@
 
 Build with `./build.sh` from the repository root. Use a macOS GUI session for interactive checks. The local fixtures contain synthetic accounts only.
 
+## Local purpose comparison
+
+With a model available on the default loopback server, run the optional synthetic test below. It checks two unrelated senders after compaction with 30 rejected messages for each kept message.
+
+```sh
+swiftc -j 6 Sources/Modules/*.swift Sources/UI/*.swift Sources/AppDelegate.swift tests/PurposeLearning.swift -lsqlite3 -o build/purpose-test
+build/purpose-test "$MODEL_ID"
+```
+
 ## Headless checks
 
 ```sh
@@ -9,11 +18,11 @@ build/MacEmailAgent.app/Contents/MacOS/MacEmailAgent --selftest
 bash tools/run-smoke.sh
 ```
 
-The self-test checks initialization. Smoke starts loopback IMAP, POP3, SMTP, OAuth, model and Telegram services on ports 19930–19936. It prints a JSON result path in a fresh temporary directory. It submits synthetic email to the mock SMTP server only. Run one suite at a time. Each run uses its own log, fixture and outbox directory. The test refuses occupied ports. It checks queue retries, scoped moves and feedback, stable IDs, Unicode search, attachment isolation, outage alerts, failed reporting and SMTP acceptance when a Sent copy is unavailable. The Telegram mock replays updates and mixes owner requests with group, stale, forwarded and unauthorized messages. The suite counts IMAP Inbox examinations for literal /check requests from both chat inputs, verifies the arrival count, checks bidirectional mirroring and opt-out, then exercises mailbox counts, manual processing with the timer off, starring, unstarring and both directions of spam moves.
+The self-test checks initialization. Smoke starts loopback IMAP, POP3, OAuth, model and Telegram services on ports 19930–19932 and 19935–19936. It prints a JSON result path in a fresh temporary directory. MacEmailAgent does not send email. Run one suite at a time. Each run uses its own log, fixture and results directory. The test refuses occupied ports. It checks queue retries, scoped moves and feedback, stable IDs, Unicode search, attachment isolation, outage alerts and failed reporting. The Telegram mock replays updates and mixes owner requests with group, stale, forwarded and unauthorized messages. The suite counts IMAP Inbox examinations for literal /check requests from both chat inputs, verifies the arrival count, checks bidirectional mirroring and opt-out, then exercises mailbox counts, manual processing with the timer off, starring, unstarring and both directions of spam moves.
 
 ## Settings and mail reader checks
 
-Run `bash tests/settings-flows.sh` with Qwen4 Splash listed on the default oMLX server. The test drives AppKit controls in a private settings directory. It queries the real local model list and uses temporary IMAP and Telegram mocks on ports 29930 and 29932. It verifies selection, persistence, draft handling and no Telegram sends during setup. A separate animation test uses mock services to check that the Sync button, Agent Chat and Telegram each show rotating toolbar frames during manual sync and restore the message count afterward. It also drives the main controller with a synthetic mailbox to exercise Trash discovery, combined filters, selection removal, the history action, live flag changes and multi-row drag identity. A windowless mouse-down checks that a drag starts with the entire selection. It sends no system-wide clicks or keystrokes.
+Run `bash tests/settings-flows.sh` with Qwen4 Splash listed on the default oMLX server. The test drives AppKit controls in a private settings directory. It queries the real local model list and uses temporary IMAP, model and Telegram mocks on ports 29930, 29931 and 29932. It verifies selection, persistence, draft handling and no Telegram sends during setup. A separate animation test uses mock services to check that the Sync button, Agent Chat and Telegram each show rotating toolbar frames during manual sync and restore the message count afterward. It also drives the main controller with a synthetic mailbox to exercise Trash discovery, combined filters, selection removal, the history action, live flag changes and multi-row drag identity. A windowless mouse-down checks that a drag starts with the entire selection. Two-message menu tests check Attention star feedback, animation, completion counts and separate lessons for moves to and from Spam. It sends no system-wide clicks or keystrokes.
 
 ## GUI checks
 

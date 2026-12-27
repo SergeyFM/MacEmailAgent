@@ -20,6 +20,9 @@ struct SettingsFlows {
         func button(_ name: String) -> NSButton {
             controls(NSButton.self).first(where: { $0.title == name })!
         }
+        func metric(_ id: String) -> String? {
+            controls(NSTextField.self).first { $0.identifier?.rawValue == id }?.stringValue
+        }
         func open(_ index: Int) {
             controls(NSTableView.self).first!.selectRowIndexes([index], byExtendingSelection: false)
             view.layoutSubtreeIfNeeded()
@@ -75,12 +78,34 @@ struct SettingsFlows {
         let saved = try SettingsStore.load(from: dir.appendingPathComponent("settings.json"))
         check(saved.llm.activeProfile.model == qwen && saved.llm.activeProfile.name == qwen, "model selection persisted")
         open(3)
+        check(controls(NSTextView.self).count == 3, "three agent editors")
+        var inspected = [LearningInspector.Agent]()
+        pane.onInspect = { inspected.append($0) }
+        for title in ["Inspect Spam agent…", "Inspect Stars agent…", "Inspect Assistant agent…"] {
+            button(title).performClick(nil)
+        }
+        check(inspected == [.spam, .stars, .assistant], "each agent has a dedicated inspector button")
+        let hour = controls(NSPopUpButton.self).first { $0.numberOfItems == 24 }!
+        check(hour.titleOfSelectedItem == "03:00" && button("Compact learning daily").state == .on, "daily compaction defaults to 03:00")
+        hour.selectItem(at: 4)
+        hour.sendAction(hour.action, to: hour.target)
+        button("Compact learning daily").performClick(nil)
+        button("Move detected spam automatically").performClick(nil)
+        button("Use learned attention preferences").performClick(nil)
+        let assistant = controls(NSTextView.self).last!
+        assistant.string = "Summarize in French."
+        pane.textDidChange(Notification(name: NSText.didChangeNotification, object: assistant))
         let editor = controls(NSTextView.self).first!
         editor.string = "Prefer explicit requests."
         pane.textDidChange(Notification(name: NSText.didChangeNotification, object: editor))
+        check(metric("Spam.Prompt chars") == editor.string.count.formatted(), "prompt size tracks unsaved edits")
         open(2)
         button("Save").performClick(nil)
         check(ctx.settings.settings.prompts.spamPrompt == editor.string, "prompt survives changing sections")
+        let agents = ctx.settings.settings.prompts
+        check(!agents.compactDaily && agents.compactHour == 4, "manual schedule settings persist")
+        check(!agents.moveSpam && agents.applyStars && agents.learnSpam && !agents.learnStars &&
+              agents.assistantPrompt == "Summarize in French.", "agent controls persist independently")
         for idx in 0..<8 { open(idx) }
         check(!button("Save").isEnabled, "browsing settings creates no unsaved changes")
         // Exercise the real table and menu targets in-process. No global
@@ -114,6 +139,33 @@ struct SettingsFlows {
         let searchItem = main.toolbar(bar, itemForItemIdentifier: .init("search"), willBeInsertedIntoToolbar: true)!
         let field = searchItem.view as! NSSearchField
         let listView = tree(root).compactMap { $0 as? NSTableView }.first { $0.tableColumns.count >= 5 }!
+        let forced = main.toolbar(bar, itemForItemIdentifier: .init("stop"), willBeInsertedIntoToolbar: true)!
+        let graceful = main.toolbar(bar, itemForItemIdentifier: .init("finishStop"), willBeInsertedIntoToolbar: true)!
+        check(forced.action == #selector(main.stopAction) && graceful.action == #selector(main.finishStopAction),
+              "stop buttons retain distinct actions")
+        let viewport = NSRect(x: 100, y: 300, width: 500, height: 330)
+        func offset(_ y: CGFloat) -> CGFloat? {
+            MainViewController.followOffset(row: NSRect(x: 0, y: y, width: 900, height: 30), visible: viewport)
+        }
+        check(offset(300) == nil && offset(600) == nil, "fully visible working rows stay still")
+        check(offset(630) == 264 && offset(270) == -264, "follow leaves space in both directions")
+        check(offset(601) != nil && offset(299) != nil, "partially clipped working rows return to view")
+        let activity = main.tableView(listView, rowViewForRow: 1) as! MessageRowView
+        activity.frame = NSRect(x: 0, y: 0, width: 680, height: 27)
+        activity.isWorking = true
+        activity.layoutSubtreeIfNeeded()
+        let wash = activity.layer!.sublayers!.compactMap { $0 as? CAGradientLayer }.first!
+        let rim = activity.layer!.sublayers!.compactMap { $0 as? CAGradientLayer }.first { $0.mask != nil }!
+        let animated = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        check(wash.frame.width == 678 && rim.frame == wash.frame && (rim.animation(forKey: "flow") != nil) == animated,
+              "working row spans columns and respects Reduce Motion")
+        activity.isSelected = true
+        check(!rim.isHidden && rim.zPosition > 0 && rim.colors?.count == 5 &&
+              (rim.mask as? CAShapeLayer)?.path != nil && (rim.animation(forKey: "flow") != nil) == animated &&
+              listView.selectedRow == 0, "active outline remains visible during selection")
+        activity.prepareForReuse()
+        check(!activity.isWorking && wash.superlayer == nil && rim.superlayer == nil &&
+              rim.animation(forKey: "flow") == nil, "reused rows clear activity")
         let ids = listView.tableColumns.map { $0.identifier.rawValue }
         check(ids.suffix(3) == ["from","to","subject"], "To follows From in existing layouts")
         let sample = MailMessage(accountID: "test", uid: 1, sender: "m@example.org", senderName: "Mina", to: "\"Lee, Pat\" <pat@example.org>, Ира <ira@example.org>, team@example.org")
@@ -171,11 +223,16 @@ struct SettingsFlows {
         try ctx.store.setAgentDone(accountID: "test", uid: 3, done: true, by: "agent", mailbox: "INBOX")
         ctx.loop.onSyncState?(false)
         check(learning.title.contains("6 saved") && learning.isEnabled, "six saved lessons visible")
+        ctx.loop.onLessonSaved?("test", "C9A", false)
+        check(learning.title.contains("#C9A as legitimate"), "completed Inbox correction stays visible")
         choose("Pending")
         check(listView.numberOfRows == 2, "Pending filter")
         choose("Starred")
         check(listView.numberOfRows == 1, "combine filters")
         let actions = main.tableView(listView, menuFor: nil)!
+        let stars = ["Set star", "Set star (learn)", "Remove star", "Remove star (learn)"].compactMap { actions.item(withTitle: $0) }
+        check(Set(stars.map { $0.tag }).count == 4 && !stars[0].isEnabled && stars[1].isEnabled &&
+              stars[2].isEnabled && stars[3].isEnabled, "separate plain and learning Attention star actions")
         check(actions.item(withTag: 11)?.isEnabled == true, "single-message decision history")
         actions.performActionForItem(at: actions.indexOfItem(withTag: 9))
         check(listView.numberOfRows == 0 && listView.selectedRow == -1, "marking done refreshes filtered rows and clears selection")
@@ -186,6 +243,173 @@ struct SettingsFlows {
         check(listView.numberOfRows == 0, "server flag changes refresh search even when folder count stays constant")
         choose("Clear search")
         check(listView.numberOfRows == 3, "clear filter returns to folder")
+        let folders = tree(root).compactMap { $0 as? NSTableView }.first {
+            $0.tableColumns.contains { $0.identifier.rawValue == "name" }
+        }!
+        func sorted(_ title: String) -> Bool { listView.tableColumns.contains { $0.title == title } }
+        let layout = ctx.settings.settings.uiLayout.tables
+        main.applySort("subject")
+        main.applySort("subject")
+        let first = try ctx.store.message(accountID: "test", uid: 3, mailbox: "INBOX")!
+        check(sorted("Subject ↓") && main.dragItem(forRow: 0)?.string(forType: MainViewController.meaMessage)?.contains("|3|") == true, "Inbox sorts by descending subject")
+        folders.selectRowIndexes([3], byExtendingSelection: false)
+        check(sorted("Date ↓"), "new folder defaults to newest first")
+        main.applySort("from")
+        folders.selectRowIndexes([6], byExtendingSelection: false)
+        check(sorted("Date ↓"), "same folder name in second account has independent sort")
+        main.applySort("date")
+        folders.selectRowIndexes([3], byExtendingSelection: false)
+        check(sorted("From ↑"), "returning to Junk restores ascending sender")
+        main.revealMessage(first.shortHex)
+        check(sorted("Subject ↓"), "opening a message restores Inbox order")
+        listView.selectRowIndexes([2], byExtendingSelection: false)
+        folders.selectRowIndexes([3], byExtendingSelection: false)
+        folders.selectRowIndexes([2], byExtendingSelection: false)
+        check(listView.selectedRow == 2, "folder selection restored by message identity")
+        let past = MainViewController.FolderPosition(changed: Date(timeIntervalSince1970: 0), selected: 16, anchor: 16, offset: 0)
+        check(past.valid(at: Date(timeIntervalSince1970: 3599)) && !past.valid(at: Date(timeIntervalSince1970: 3600)), "folder position expires at one hour")
+        try ctx.store.setMeta("position.4.test.INBOX", String(decoding: JSONEncoder().encode(past), as: UTF8.self))
+        folders.selectRowIndexes([3], byExtendingSelection: false)
+        folders.selectRowIndexes([2], byExtendingSelection: false)
+        check(listView.selectedRow == 0 && sorted("Subject ↓"), "expiry resets position and retains sorting")
+        let disk = try SettingsStore.load(from: dir.appendingPathComponent("settings.json"))
+        check(disk.uiLayout.folderSorts["other"]?["Junk"] == FolderSort(column: "date", ascending: true) &&
+              disk.uiLayout.folderSorts["test"]?["Junk"] == FolderSort(column: "from", ascending: true) &&
+              disk.uiLayout.tables == layout && disk.toEmailOnly, "folder sorts persist with shared layout and address preferences")
+
+        for uid in 1...4 {
+            let item = MailMessage(accountID: "test", uid: uid, mailbox: "INBOX", subject: "Example \(uid)", sender: "alice@example.org")
+            try ctx.learning.addExample(kind: uid == 4 ? "not_spam" : "spam", from: item, source: "user-move")
+        }
+        try ctx.store.addNote(NoteRow(accountID: "test", uid: 3, mailbox: "INBOX", kind: "attention", text: "Stars only"))
+        try ctx.store.addNote(NoteRow(accountID: "test", uid: 3, mailbox: "INBOX", kind: "verdict", text: "#12 spam: Sale\nMatching patterns supplied to the model\nStars only"))
+        for agent in inspected {
+            let screen = LearningInspector(ctx: ctx, accountID: "test", message: first, agent: agent)
+            let views = tree(screen.view)
+            let segments = views.compactMap { $0 as? NSSegmentedControl }
+            let text = views.compactMap { $0 as? NSTextView }.first { !$0.isEditable }!
+            check(screen.title == agent.name + " agent inspector", "dedicated title for \(agent)")
+            if agent == .assistant {
+                check(segments.isEmpty && text.string.contains("Summarize in French.") && text.string.contains("BRIEFING"), "Assistant has only its templates")
+                continue
+            }
+            check(segments.count == 1 && segments[0].segmentCount == 5, "no other agent tabs for \(agent)")
+            let nav = segments[0]
+            nav.selectedSegment = 3
+            nav.sendAction(nav.action, to: nav.target)
+            let history = views.compactMap { $0 as? NSTableView }.first!
+            if agent == .stars {
+                check(history.numberOfRows == 1 && text.string.contains("Stars only"), "Stars history excludes spam feedback")
+            } else {
+                check(history.numberOfRows == 7 && text.string.contains("Sale") && !text.string.contains("Stars only"), "Spam history excludes joint evidence")
+            }
+            nav.selectedSegment = 4
+            nav.sendAction(nav.action, to: nav.target)
+            check(text.string.contains("Prefer explicit requests.") == (agent == .spam) &&
+                  !text.string.contains("Summarize in French."), "isolated criteria for \(agent)")
+        }
+        let preview = LearningInspector(ctx: ctx, accountID: "test", message: first, preview: true)
+        let previewText = tree(preview.view).compactMap { $0 as? NSTextView }.first { !$0.isEditable }!
+        let prompt = try ctx.loop.classificationPrompt(first)
+        check(prompt.messages.allSatisfy { previewText.string.contains($0.content!) }, "message preview preserves complete classification input")
+        let inspector = LearningInspector(ctx: ctx, accountID: "test", message: first)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 630), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentViewController = inspector
+        let iv = inspector.view
+        iv.layoutSubtreeIfNeeded()
+        let controls = tree(iv)
+        let tabs = controls.compactMap { $0 as? NSSegmentedControl }.first { $0.segmentCount == 5 }!
+        let detail = controls.compactMap { $0 as? NSTextView }.first { !$0.isEditable }!
+        let patterns = controls.compactMap { $0 as? NSTableView }.first!
+        func tab(_ index: Int) {
+            tabs.selectedSegment = index
+            tabs.sendAction(tabs.action, to: tabs.target)
+            iv.layoutSubtreeIfNeeded()
+        }
+        func inspectButton(_ title: String) {
+            tree(iv).compactMap { $0 as? NSButton }.first { $0.title == title }!.performClick(nil)
+        }
+        check(patterns.numberOfRows > 0 && detail.string.contains("weighted agreement"), "inspector shows weighted patterns")
+        if let path = ProcessInfo.processInfo.environment["MEA_INSPECTOR_IMAGE"],
+           let rep = iv.bitmapImageRepForCachingDisplay(in: iv.bounds) {
+            iv.cacheDisplay(in: iv.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        }
+        tab(1)
+        check(patterns.numberOfRows > 0 && detail.string.contains("SUPPORTING EXAMPLES"), "mixed feedback shows source samples")
+        inspectButton("Disable")
+        check(detail.string.contains("Disabled"), "disable a pattern")
+        inspectButton("Enable")
+        inspectButton("Mark Legitimate")
+        check(detail.string.contains("Corrected"), "correct a pattern")
+        inspectButton("Use learned result")
+        check(!detail.string.contains("Corrected"), "restore weighted learning")
+        tab(2)
+        check(patterns.numberOfRows == 4, "inspector includes every saved example")
+        tab(3)
+        check(detail.string.contains("Sale"), "inspect correction history")
+        tab(4)
+        check(detail.visibleRect.width > 700 && detail.string.contains("Prefer explicit requests."), "prompt details expand across inspector")
+        tab(0)
+        check(!patterns.isHiddenOrHasHiddenAncestor && patterns.visibleRect.width > 100, "return from prompt preview to patterns")
+        let key = "sender alice@example.org"
+        let through = try ctx.learning.model(for: "test").inspect(.spam).first { $0.key == key }!.samples.max()!
+        try ctx.learning.setRule(.init(forgottenThrough: through), account: "test", axis: .spam, key: key)
+        let reopened = LearningStore(store: ctx.store, settings: ctx.settings, log: ctx.log)
+        let remaining = try reopened.model(for: "test").inspect(.spam)
+        check(!remaining.isEmpty && !remaining.contains { $0.key == key }, "forgetting persists without removing unrelated patterns")
+        let later = MailMessage(accountID: "test", uid: 15, mailbox: "INBOX", subject: "New mail", sender: "alice@example.org")
+        try reopened.addExample(kind: "not_spam", from: later, source: "user-unmove")
+        let relearned = try reopened.model(for: "test").inspect(.spam).first { $0.key == key }
+        check(relearned?.samples.count == 1 && relearned?.positive == false, "forgotten pattern relearns only from later feedback")
+        try ctx.store.addChatMessage(role: "user", content: "Test")
+        try ctx.store.addChatMessage(role: "assistant", content: "OK")
+        let current = try ctx.learning.statistics()
+        open(3)
+        for _ in 0..<100 where metric("Spam.Feedback") == "…" { try await Task.sleep(for: .milliseconds(30)) }
+        check(metric("Spam.Feedback") == "5" && metric("Stars.Feedback") == "0", "separate feedback totals for each agent")
+        check(metric("Spam.Mixed") == current.learning[.spam]?.mixed.formatted() && metric("Spam.Overrides") == "0", "mixed evidence and overrides displayed")
+        check(metric("Assistant.Your messages") == current.userMessages.formatted() && current.userMessages > 0 &&
+              metric("Assistant.Assistant posts") == current.assistantMessages.formatted() && current.chatBytes >= 6, "Assistant shows saved chat activity")
+        let run = button("Analyze and compact all learning")
+        run.performClick(nil)
+        for _ in 0..<100 where !run.isEnabled { try await Task.sleep(for: .milliseconds(30)) }
+        let report = try ctx.learning.lastCompaction()
+        check(run.isEnabled && report?.accounts["test"]?.examples == 5 && report?.accounts["other"]?.examples == 0, "manual analysis processes each saved account independently")
+        let restoredModel = try LearningStore(store: ctx.store, settings: ctx.settings, log: ctx.log).model(for: "test")
+        let usable = restoredModel.inspect(.spam).filter(\.eligible).count.formatted()
+        for _ in 0..<100 where metric("Spam.Usable rules") != usable { try await Task.sleep(for: .milliseconds(30)) }
+        check(metric("Spam.Usable rules") == usable, "usable rules reflect compacted model")
+        check(restoredModel.inspect(.spam).first { $0.key == key }?.samples.count == 1, "full rebuild preserves the forget cutoff")
+        let old = Date().addingTimeInterval(-3 * 86400)
+        ctx.loop.setAutoRun(false)
+        try ctx.settings.update { $0.prompts.compactDaily = true }
+        _ = try ctx.learning.compact(now: old)
+        ctx.loop.scheduleTimer()
+        try await Task.sleep(for: .milliseconds(150))
+        let paused = try ctx.learning.lastCompaction()
+        check(paused?.date == old, "overdue compaction stays paused with timer off and manual run remains available")
+        do {
+            _ = try ctx.learning.compact(automatic: true)
+            check(false, "automatic compaction blocked when timer off")
+        } catch is CancellationError { check(true, "automatic compaction blocked when timer off") }
+        ctx.loop.setAutoRun(true)
+        for _ in 0..<100 {
+            if try ctx.learning.lastCompaction()?.date != old { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        let resumed = try ctx.learning.lastCompaction()
+        check((resumed?.date ?? old) > old, "timer on resumes overdue automatic compaction")
+        try ctx.settings.update { $0.prompts.compactDaily = false }
+        ctx.loop.scheduleTimer()
+        do {
+            _ = try ctx.learning.compact(automatic: true)
+            check(false, "daily setting disables compaction independently")
+        } catch is CancellationError { check(true, "daily setting disables compaction independently") }
+        ctx.loop.setAutoRun(false)
+
+
+
     }
 
     @MainActor private static func checkSyncAnimation(in dir: URL) async throws {
@@ -230,5 +454,117 @@ struct SettingsFlows {
             precondition(rest === sync.image, "Spinner still active for " + source)
             print("PASS", source, "shows rotating Sync frames and restores its message count")
         }
+        try ctx.settings.update {
+            $0.llm.baseURL = "http://127.0.0.1:29931/v1"
+            $0.llm.profiles = []
+            $0.llm.activeProfileID = nil
+            $0.notifications.enabled = false
+        }
+        func tree(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(tree) }
+        let views = tree(controller.view)
+        let table = views.compactMap { $0 as? NSTableView }.first { $0.tableColumns.count >= 5 }!
+        let learning = views.compactMap { $0 as? NSButton }.first { $0.title.hasPrefix("Learning") }!
+        let run = controller.toolbar(bar, itemForItemIdentifier: .init("runNow"), willBeInsertedIntoToolbar: true)!
+        let sample = Array(try ctx.store.messages(accountID: "test", mailbox: "INBOX").prefix(2))
+        precondition(sample.count == 2)
+        func selectPairAndAct(_ title: String) throws {
+            controller.revealMessage(sample[0].shortHex)
+            let first = table.selectedRow
+            controller.revealMessage(sample[1].shortHex)
+            let second = table.selectedRow
+            precondition(first >= 0 && second >= 0 && first != second)
+            table.selectRowIndexes([first, second], byExtendingSelection: false)
+            let menu = controller.tableView(table, menuFor: nil)!
+            let item = menu.item(withTitle: title)!
+            precondition(item.isEnabled)
+            menu.performActionForItem(at: menu.index(of: item))
+        }
+        for flag in [true, false] {
+            // Make one message match already. Both must still receive feedback.
+            if let m = try ctx.store.message(shortHex: sample[0].shortHex), m.isFlagged != flag {
+                try await ctx.starByUser(m, flagged: flag)
+            }
+            try selectPairAndAct(flag ? "Set star (learn)" : "Remove star (learn)")
+            let initial = run.image
+            try await Task.sleep(for: .milliseconds(250))
+            precondition(initial !== run.image, "Missing star learning spinner")
+            for row in table.selectedRowIndexes {
+                let view = controller.tableView(table, rowViewForRow: row) as! MessageRowView
+                precondition(view.isWorking, "Missing star activity on a selected row")
+            }
+            try await Task.sleep(for: .milliseconds(1500))
+            precondition(learning.title.contains("2 of 2") && table.selectedRowIndexes.count == 2, "Missing bulk confirmation")
+            for m in sample {
+                let current = try ctx.store.message(shortHex: m.shortHex)!
+                let notes = try ctx.store.notes(accountID: "test", uid: current.uid, mailbox: current.mailbox)
+                precondition(current.isFlagged == flag && notes.last?.kind == "attention" &&
+                    notes.last!.text.hasPrefix(flag ? "Needs attention" : "No attention needed"))
+            }
+            print("PASS mixed selection star learning, animation and count", flag)
+        }
+        for (title, destination, prefix) in [("Move to spam (learn)", "Junk", "spam:"), ("Move out of spam (learn)", "INBOX", "legitimate:")] {
+            try selectPairAndAct(title)
+            var learned = 0
+            for _ in 0..<200 {
+                learned = 0
+                for m in sample {
+                    guard let moved = try ctx.store.message(shortHex: m.shortHex), moved.mailbox == destination, moved.agentDone else { continue }
+                    let notes = try ctx.store.notes(accountID: "test", uid: moved.uid, mailbox: destination)
+                    if notes.contains(where: { $0.kind == "lesson" && $0.text.hasPrefix(prefix) }) { learned += 1 }
+                }
+                if learned == 2 && !ctx.loop.isRunning { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            if learned != 2 {
+                let diagnostics = try String(contentsOf: ctx.log.logFileURL, encoding: .utf8)
+                fputs(String(diagnostics.suffix(4500)), stderr)
+                exit(1)
+            }
+            print("PASS both selected messages learned for", title)
+        }
+        let target = sample[0].shortHex
+        controller.revealMessage(target)
+        let before = try ctx.store.db.int("SELECT count(*) FROM examples")
+        let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+            context: nil, characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51)!
+        table.keyDown(with: key)
+        for _ in 0..<100 {
+            if try ctx.store.message(shortHex: target)?.mailbox == "Trash" { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let trashed = try ctx.store.message(shortHex: target)
+        let after = try ctx.store.db.int("SELECT count(*) FROM examples")
+        precondition(trashed?.mailbox == "Trash" && before == after)
+        controller.revealMessage(target)
+        table.keyDown(with: key)
+        let stillThere = try ctx.store.message(shortHex: target)
+        precondition(stillThere?.mailbox == "Trash")
+        print("PASS Delete files in Trash without learning and is inert inside Trash")
+        try ctx.settings.update { $0.prompts.moveSpam = false; $0.prompts.applyStars = false }
+        for uid in [1, 2] {
+            try ctx.store.setAgentDone(accountID: "test", uid: uid, done: false, by: "recheck", mailbox: "INBOX")
+            try ctx.tasks.enqueueClassify(accountID: "test", uid: uid, mailbox: "INBOX")
+        }
+        await ctx.loop.runPass(only: ["test|1|INBOX", "test|2|INBOX"])
+        for uid in [1, 2] {
+            let item = try ctx.store.message(accountID: "test", uid: uid, mailbox: "INBOX")!
+            let notes = try ctx.store.notes(accountID: "test", uid: uid, mailbox: "INBOX")
+            precondition(item.agentDone && !item.isFlagged && notes.contains { $0.text.contains("recommendation only") })
+        }
+        print("PASS recommendation mode records both decisions without changing mail")
+        let folderList = views.compactMap { $0 as? NSTableView }.first {
+            $0.tableColumns.contains { $0.identifier.rawValue == "name" }
+        }!
+        controller.revealMessage(sample[1].shortHex)
+        let inboxRow = folderList.selectedRow
+        controller.view.layoutSubtreeIfNeeded()
+        let clip = table.enclosingScrollView!.contentView
+        clip.scroll(to: NSPoint(x: 0, y: 1207))
+        NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: table.enclosingScrollView!)
+        let savedY = clip.bounds.minY
+        controller.revealMessage(target)
+        folderList.selectRowIndexes([inboxRow], byExtendingSelection: false)
+        precondition(savedY > 0 && abs(clip.bounds.minY - savedY) < 2, "Inbox scroll offset was lost")
+        print("PASS Inbox scroll position restored after visiting Trash")
     }
 }

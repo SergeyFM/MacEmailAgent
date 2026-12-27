@@ -106,17 +106,6 @@
     "spamPrompt": "You classify email as spam or not. Reply with JSON: {\"verdict\":\"spam\"|\"ham\",\"confidence\":0..1,\"reason\":\"one sentence\"}. Consider sender, subject, snippet and the learned examples below. When in doubt, prefer your own judgment — the examples are a guide."
   },
   "schemaVersion": 1,
-  "smtp": {
-    "auth": "oauth2",
-    "enabled": true,
-    "fromAddress": "me@example.org",
-    "host": "127.0.0.1",
-    "password": "test",
-    "port": 19934,
-    "timeoutSeconds": 120,
-    "tls": "implicit",
-    "user": "smoke"
-  },
   "uiLayout": {
     "chatHeight": 310,
     "columnWidth1": 220,

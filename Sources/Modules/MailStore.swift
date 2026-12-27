@@ -349,6 +349,7 @@ final class MailStore {
         END;
         CREATE INDEX IF NOT EXISTS idx_notes_message ON notes(account_id,mailbox,uid);
         CREATE INDEX IF NOT EXISTS idx_examples_message ON examples(account_id,mailbox,uid);
+        CREATE INDEX IF NOT EXISTS idx_feedback_revision ON examples(account_id,id) WHERE source!='agent';
         CREATE TRIGGER IF NOT EXISTS move_history AFTER UPDATE OF mailbox,uid ON messages
         WHEN NEW.mailbox != OLD.mailbox OR NEW.uid != OLD.uid BEGIN
           UPDATE notes SET mailbox=NEW.mailbox,uid=NEW.uid
@@ -949,7 +950,9 @@ final class MailStore {
          .bindText(e.mailbox, 4).bindText(e.sender, 5).bindText(e.senderName, 6)
          .bindText(e.subject, 7).bindText(e.snippet, 8).bindText(e.source, 9)
          .bindText(e.createdAt.isEmpty ? Self.now : e.createdAt, 10)
-        _ = s.step()
+        guard sqlite3_step(s.stmt) == SQLITE_DONE else {
+            throw MailStoreError.sql(String(cString: sqlite3_errmsg(db.handle)), "Save example")
+        }
         return s.lastInsertRowID
     }
 
@@ -959,15 +962,16 @@ final class MailStore {
         } > 0
     }
 
-    func examples(kind: String, accountID: String? = nil, limit: Int = 50) throws -> [ExampleRow] {
+    func examples(kind: String, accountID: String? = nil, limit: Int = 50, feedbackOnly: Bool = false) throws -> [ExampleRow] {
         let sql = """
         SELECT id, kind, account_id, uid, mailbox, sender, sender_name, subject, snippet, source, created_at
-        FROM examples WHERE kind = ?1 \(accountID == nil ? "" : "AND account_id = ?2")
+        FROM examples WHERE kind = ?1 \(feedbackOnly ? "AND source != 'agent'" : "") \(accountID == nil ? "" : "AND account_id = ?2")
         ORDER BY id DESC LIMIT ?\(accountID == nil ? 2 : 3)
         """
         let s = try db.stmt(sql)
         s.bindText(kind, 1)
         if let accountID { s.bindText(accountID, 2) }
+        s.bindInt(limit, accountID == nil ? 2 : 3)
         var out: [ExampleRow] = []
         while s.step() {
             var e = ExampleRow()
@@ -1028,13 +1032,24 @@ final class MailStore {
     }
 
     /// The inspector and classifier must agree on which corrections are used.
+    func feedbackHistory(accountID: String) throws -> [NoteRow] {
+        let s = try db.stmt("SELECT id, uid, mailbox, kind, text, created_at FROM notes WHERE account_id=?1 ORDER BY id DESC")
+        s.bindText(accountID, 1)
+        var rows = [NoteRow]()
+        while s.step() {
+            rows.append(NoteRow(id: s.int64(0), accountID: accountID, uid: Int(s.int64(1)), mailbox: s.text(2) ?? "",
+                                kind: s.text(3) ?? "", text: s.text(4) ?? "", createdAt: s.text(5) ?? ""))
+        }
+        return rows
+    }
+
     func guidance(accountID: String, limit: Int) throws -> [NoteRow] {
         let s = try db.stmt("""
         SELECT n.id,n.uid,n.mailbox,n.kind,n.text,n.created_at FROM notes n
-        WHERE n.account_id=?1 AND n.kind IN ('lesson','spam-exception','importance-exception')
-          AND (n.kind != 'lesson' OR NOT EXISTS (
+        WHERE n.account_id=?1 AND n.kind IN ('lesson','attention','spam-exception','importance-exception')
+          AND (n.kind NOT IN ('lesson','attention') OR NOT EXISTS (
             SELECT 1 FROM notes newer WHERE newer.account_id=n.account_id AND newer.uid=n.uid AND newer.mailbox=n.mailbox
-              AND newer.id>n.id AND newer.kind='lesson'))
+              AND newer.id>n.id AND newer.kind=n.kind))
         ORDER BY n.id DESC LIMIT ?2
         """)
         s.bindText(accountID, 1).bindInt(limit, 2)

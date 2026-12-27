@@ -18,7 +18,6 @@ struct AppContext {
     let telegram: Telegram
     let reports: DailyReport
     let loop: AgentLoop
-    let sending: SendingService
     let oauth: OAuthService
     let guardrails: Guardrails
 
@@ -57,12 +56,11 @@ struct AppContext {
         let reports = DailyReport(store: store, settings: settings,
                                   notifier: notifier, telegram: telegram, log: log)
         let loop = AgentLoop()
-        let sending = SendingService(settings: settings, log: log, sync: sync, oauth: oauth)
 
         let ctx = AppContext(settings: settings, log: log, store: store, llm: llm,
                              sync: sync, tasks: tasks, tools: tools, classifiers: classifiers,
                              learning: learning, notifier: notifier, telegram: telegram,
-                             reports: reports, loop: loop, sending: sending, oauth: oauth,
+                             reports: reports, loop: loop, oauth: oauth,
                              guardrails: guardrails)
         tools.wire(ctx)
         loop.wire(ctx)

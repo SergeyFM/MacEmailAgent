@@ -14,6 +14,90 @@ import AppKit
 import WebKit
 import QuartzCore
 
+/// A translucent fill sits behind the text. Only the animated rim draws
+/// above the native selection, leaving the center clear for the cells.
+final class MessageRowView: NSTableRowView {
+    private let wash = CAGradientLayer()
+    private let rim = CAGradientLayer()
+    private let outline = CAShapeLayer()
+
+    var isWorking = false {
+        didSet {
+            guard isWorking != oldValue else { return }
+            if isWorking {
+                wantsLayer = true
+                for gradient in [wash, rim] {
+                    gradient.startPoint = CGPoint(x: 0, y: 0.5)
+                    gradient.endPoint = CGPoint(x: 1, y: 0.5)
+                    gradient.cornerRadius = 6
+                }
+                outline.fillColor = nil
+                outline.strokeColor = NSColor.white.cgColor
+                outline.lineWidth = 2.5
+                rim.mask = outline
+                rim.zPosition = 10
+                rim.locations = [0, 0.28, 0.57, 0.82, 1]
+                layer?.insertSublayer(wash, at: 0)
+                layer?.addSublayer(rim)
+                updateColors()
+                needsLayout = true
+                if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                    let flow = CABasicAnimation(keyPath: "locations")
+                    flow.fromValue = [0, 0.13, 0.36, 0.65, 1]
+                    flow.toValue = [0, 0.35, 0.64, 0.87, 1]
+                    flow.duration = 2.2
+                    flow.autoreverses = true
+                    flow.repeatCount = .infinity
+                    flow.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    rim.add(flow, forKey: "flow")
+                }
+            } else {
+                rim.removeAnimation(forKey: "flow")
+                rim.removeFromSuperlayer()
+                wash.removeFromSuperlayer()
+            }
+        }
+    }
+
+    override var isSelected: Bool {
+        didSet { if isWorking { updateColors() } }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if isWorking { updateColors() }
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let palette: [NSColor] = isSelected
+                ? [.cyan, .white, NSColor(srgbRed: 1, green: 0.55, blue: 0.96, alpha: 1), .yellow, .cyan]
+                : [.systemBlue, .systemTeal, .systemPurple, .systemPink, .systemBlue]
+            rim.colors = palette.map { $0.cgColor }
+            wash.colors = palette.map { $0.withAlphaComponent(isSelected ? 0.08 : 0.2).cgColor }
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        guard isWorking else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        wash.frame = bounds.insetBy(dx: 1, dy: 1)
+        rim.frame = wash.frame
+        outline.frame = rim.bounds
+        let inset = outline.lineWidth / 2
+        outline.path = CGPath(roundedRect: rim.bounds.insetBy(dx: inset, dy: inset),
+                              cornerWidth: 6 - inset, cornerHeight: 6 - inset, transform: nil)
+        CATransaction.commit()
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        isWorking = false
+    }
+}
+
 /// v0.20.0: an NSTableView inside the scroll view does not pop the
 /// delegate's context menu on synthetic (harness) right-clicks, so this
 /// subclass pops it explicitly whenever the delegate offers one.
@@ -358,17 +442,13 @@ final class MainViewController: NSViewController {
     private var runItem: NSToolbarItem?
     private var runSpinner: ToolbarBusySpinner?
     private var runBusy = false
-    // v0.25.4: the row the agent is working on; change detection so the
-    // 1 Hz tick repaints the tint exactly once per task.
-    private var tintedUID = -1
-    private var tintedAccount = ""
-    private var tintedMailbox = ""
     private var listedRevision: UInt64 = 0
     private var updatingTables = false
     private var manualSyncStarted: CFTimeInterval?
     private var finishSyncAnimation: Task<Void, Never>?
     // Clickable column sort (v0.17.0): date newest-first is the standing
     // default; a header click re-sorts and toggles direction on repeats.
+    private var defaultSort = FolderSort()
     private var sortKey = "date"
     private var sortAsc = false
     private var webView: WKWebView!
@@ -400,6 +480,14 @@ final class MainViewController: NSViewController {
     private var previewInfoLabel: NSTextField!
     private var emptyLabel: NSTextField!
     private var statusField: NSTextField!
+    private var nextFollowTime: CFTimeInterval = 0
+    private struct StarBatch {
+        let account: String
+        let ids: Set<Int>
+        var completed = 0
+    }
+    private var starBatches: [UUID: StarBatch] = [:]
+    private var recentLesson: (account: String, title: String, expires: Date)?
     private let learningButton = NSButton()
 
     // UI rework 2026-12-14: column split, middle column split (messages over
@@ -457,6 +545,17 @@ final class MainViewController: NSViewController {
         // v0.25.3: sync edges drive the spinner immediately; the 1 Hz
         // status tick alone let the circling arrows lag the "syncing…"
         // label by up to a second.
+        ctx.loop.onLessonSaved = { [weak self] account, id, spam in
+            guard let self else { return }
+            let title = "✓ Learned #\(id) as \(spam ? "spam" : "legitimate")"
+            self.recentLesson = (account, title, Date().addingTimeInterval(15))
+            if self.isViewLoaded { self.updateLearningButton() }
+        }
+        ctx.loop.onWorkingMessageChange = { [weak self] in
+            guard let self, self.isViewLoaded else { return }
+            self.followWorkingMessage()
+            self.refreshWorkingRows()
+        }
         ctx.loop.onSyncState = { [weak self] _ in
             guard let self, self.isViewLoaded, self.statusField != nil else { return }
             self.updateStatus()
@@ -546,7 +645,17 @@ final class MainViewController: NSViewController {
         // v0.25.4: shift+↑/↓ extend the selection from the click anchor,
         // the same range shift+click produces.
         (messageTable as? ContextMenuTableView)?.keyHandler = { [weak self] ev in
-            self?.extendSelectionWithArrows(ev) ?? false
+            guard let self else { return false }
+            if [51, 117].contains(ev.keyCode),
+               ev.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
+                // Delete in Trash must never invoke the separate Empty Trash action.
+                if !ev.isARepeat, let trash = self.ctx.sync.trashMailbox(accountID: self.currentAccount),
+                   trash != self.currentFolder {
+                    self.moveSelected(to: trash, learn: false)
+                }
+                return true
+            }
+            return self.extendSelectionWithArrows(ev)
         }
         messageTable.setDraggingSourceOperationMask(.move, forLocal: true)
         messageTable.setDraggingSourceOperationMask([], forLocal: false)
@@ -554,7 +663,7 @@ final class MainViewController: NSViewController {
         messageTable.columnAutoresizingStyle = .noColumnAutoresizing
         messageTable.usesAlternatingRowBackgroundColors = false
         messageTable.selectionHighlightStyle = .regular
-        // The agent checkbox and the importance star get short headers (the
+        // The agent checkbox and the Attention star get short headers (the
         // columns are narrow); the ID column (v0.15.0) shows the app-assigned
         // hex short id — the same handle the chat accepts as "#1A".
         for (id, title, width) in [
@@ -601,6 +710,10 @@ final class MainViewController: NSViewController {
         msgScroll.translatesAutoresizingMaskIntoConstraints = false
         msgScroll.documentView = messageTable
         msgScroll.hasVerticalScroller = true
+        NotificationCenter.default.addObserver(self, selector: #selector(mailScrollEnded),
+            name: NSScrollView.didEndLiveScrollNotification, object: msgScroll)
+        NotificationCenter.default.addObserver(self, selector: #selector(userScrolledMail),
+            name: NSScrollView.didLiveScrollNotification, object: msgScroll)
         // No width pin, no stretch: the table follows the pane via its
         // .width autoresizing mask, columns keep their user-given widths,
         // and overflow gets a horizontal scroller instead of a silently
@@ -1179,9 +1292,8 @@ final class MainViewController: NSViewController {
         // can assert ordering without clicking headers.
         if let sp = ProcessInfo.processInfo.environment["MEA_SORT"], !sp.isEmpty {
             let parts = sp.split(separator: ":")
-            if !parts.isEmpty { sortKey = String(parts[0]) }
-            if parts.count > 1 { sortAsc = String(parts[1]).lowercased() == "asc" }
-            updateHeaderArrows()
+            if !parts.isEmpty { defaultSort.column = String(parts[0]) }
+            if parts.count > 1 { defaultSort.ascending = String(parts[1]).lowercased() == "asc" }
         }
         refreshAll()
         refreshTimer?.invalidate()
@@ -1307,8 +1419,7 @@ final class MainViewController: NSViewController {
         updatingTables = false
         if valid == nil || (changed && messages.isEmpty && !isSearchMode) {
             let folder = selected.map { rows[$0] }
-            currentAccount = folder?.accountID ?? ""
-            currentFolder = folder?.name ?? ""
+            setFolder(account: folder?.accountID ?? "", mailbox: folder?.name ?? "")
             if valid == nil {
                 searchField.stringValue = ""
                 isSearchMode = false
@@ -1324,13 +1435,13 @@ final class MainViewController: NSViewController {
         guard let folder = folderRows.firstIndex(where: { !$0.isHeader && $0.accountID == message.accountID && $0.name == message.mailbox }) else { return }
         searchField.stringValue = ""
         isSearchMode = false
-        currentAccount = message.accountID
-        currentFolder = message.mailbox
+        setFolder(account: message.accountID, mailbox: message.mailbox)
         folderTable.selectRowIndexes([folder], byExtendingSelection: false)
         reloadMessages()
         guard let index = messages.firstIndex(where: { $0.shortID == message.shortID }) else { return }
         messageTable.selectRowIndexes([index], byExtendingSelection: false)
         messageTable.scrollRowToVisible(index)
+        rememberPosition()
         loadReading(uid: message.uid, mailbox: message.mailbox)
     }
 
@@ -1361,9 +1472,25 @@ final class MainViewController: NSViewController {
         }
         updatingTables = true
         messageTable.reloadData()
+        let restore = restoringFolder
+        restoringFolder = false
+        let position = restore ? savedPosition() : nil
         var indexes = IndexSet(messages.indices.filter { keep.contains(messages[$0].shortID) })
+        if let selected = position?.selected, let index = messages.firstIndex(where: { $0.shortID == selected }) {
+            indexes = [index]
+        }
         if indexes.isEmpty && !messages.isEmpty && !preserveSelection { indexes.insert(0) }
         messageTable.selectRowIndexes(indexes, byExtendingSelection: false)
+        if restore, let clip = messageTable.enclosingScrollView?.contentView {
+            messageTable.layoutSubtreeIfNeeded()
+            var bounds = clip.bounds
+            let anchor = position.flatMap { saved in messages.firstIndex { $0.shortID == saved.anchor } }
+            let top = anchor ?? indexes.first ?? 0
+            bounds.origin.y = messages.isEmpty ? 0 : messageTable.rect(ofRow: top).minY
+            if anchor != nil { bounds.origin.y += position?.offset ?? 0 }
+            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+            clip.enclosingScrollView?.reflectScrolledClipView(clip)
+        }
         updatingTables = false
         emptyLabel.isHidden = !messages.isEmpty
         updateCountLabel()
@@ -1411,20 +1538,7 @@ final class MainViewController: NSViewController {
     private func updateStatus() {
         updateReceiveButton()
         updateAgentButton()
-        // v0.25.4: the working-row tint follows the agent's current task,
-        // not the data reloads — during a classify the store does not
-        // change, so a reload-driven tint would never paint.
-        let cur = ctx.loop.currentUID
-        let curAcc = ctx.loop.currentAccountID
-        if cur != tintedUID || curAcc != tintedAccount || tintedMailbox != ctx.loop.currentMailbox {
-            tintedUID = cur
-            tintedAccount = curAcc
-            tintedMailbox = ctx.loop.currentMailbox
-            messageTable.setNeedsDisplay(messageTable.visibleRect)
-            if let range = Range(messageTable.rows(in: messageTable.visibleRect)), !range.isEmpty {
-                messageTable.reloadData(forRowIndexes: IndexSet(range), columnIndexes: IndexSet(integersIn: 0..<messageTable.numberOfColumns))
-            }
-        }
+        followWorkingMessage()
         // Reload on the next tick if a write arrives while the query runs.
         if !updatingTables && listedRevision != ctx.store.db.messageRevision {
             reloadMessages(preserveSelection: true, refreshStatus: false)
@@ -1758,9 +1872,12 @@ final class MainViewController: NSViewController {
         add("Mark done", tag: 9, enabled: enabled && anyUndone)
         add("Mark not done", tag: 10, enabled: enabled && anyDone)
         add("Set star", tag: 5, enabled: enabled && anyUnflagged)
+        add("Set star (learn)", tag: 12, enabled: enabled)
         add("Remove star", tag: 6, enabled: enabled && anyFlagged)
+        add("Remove star (learn)", tag: 13, enabled: enabled)
         menu.addItem(.separator())
         add("Show decision history…", tag: 11, enabled: sel.count == 1)
+        add("Preview agent prompt…", tag: 14, enabled: sel.count == 1)
         add("Request a fresh decision on next run", tag: 7, enabled: enabled && !folderIsSpam)
         menu.addItem(.separator())
         let trash = ctx.sync.trashMailbox(accountID: currentAccount)
@@ -1781,50 +1898,52 @@ final class MainViewController: NSViewController {
         case 9: markSelectedDone(done: true)
         case 10: markSelectedDone(done: false)
         case 11: showDecisionHistory()
+        case 14: showInspector(preview: true)
+        case 12: markSelected(flagged: true, learn: true)
+        case 13: markSelected(flagged: false, learn: true)
         default: break
         }
     }
 
     private func updateLearningButton() {
         learningButton.isEnabled = !currentAccount.isEmpty
+        let batches = starBatches.values.filter { $0.account == currentAccount && $0.completed < $0.ids.count }
+        if !batches.isEmpty {
+            let done = batches.reduce(0) { $0 + $1.completed }
+            let total = batches.reduce(0) { $0 + $1.ids.count }
+            learningButton.title = "Learning stars · \(done) of \(total)"
+            return
+        }
         do {
             let pending = try ctx.store.db.int("SELECT count(*) FROM messages WHERE account_id=?1 AND agent_done=0 AND agent_done_by='learn' AND lower(flags) NOT LIKE '%deleted%'") { $0.bindText(currentAccount, 1) }
-            let saved = try ctx.store.db.int("SELECT count(*) FROM notes WHERE account_id=?1 AND kind='lesson'") { $0.bindText(currentAccount, 1) }
+            let saved = try ctx.store.db.int("SELECT count(*) FROM notes WHERE account_id=?1 AND kind IN ('lesson','attention')") { $0.bindText(currentAccount, 1) }
             let title = pending > 0 ? "Learning · \(pending) pending" : "Learning · \(saved) saved"
-            if learningButton.title != title { learningButton.title = title }
+            if pending == 0, let lesson = recentLesson, lesson.account == currentAccount, lesson.expires > Date() {
+                learningButton.title = lesson.title
+            } else if learningButton.title != title { learningButton.title = title }
         } catch { learningButton.title = "Review learning" }
     }
 
     @objc private func showLearning() {
-        let limit = ctx.settings.settings.classification.fewShotExamples
-        do {
-            let rows = try ctx.store.guidance(accountID: currentAccount, limit: 50)
-            let alert = NSAlert()
-            alert.messageText = "Learning for " + (ctx.settings.settings.accounts.first { $0.id == currentAccount }?.username ?? currentAccount)
-            alert.informativeText = limit == 0 ? "Learning examples and lessons are disabled in Sorting & learning." :
-                "The next review uses up to \(limit) recent corrections and \(limit) examples per category. Change this in Sorting & learning. Previous lessons stay in decision history."
-            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 480, height: 310))
-            scroll.hasVerticalScroller = true
-            let text = NSTextView(frame: scroll.contentView.bounds)
-            text.isEditable = false
-            text.font = .systemFont(ofSize: 13)
-            text.textContainerInset = NSSize(width: 8, height: 8)
-            text.textContainer?.widthTracksTextView = true
-            text.autoresizingMask = [.width]
-            let iso = ISO8601DateFormatter()
-            text.string = try rows.enumerated().map { index, note in
-                let message = try ctx.store.message(accountID: currentAccount, uid: note.uid, mailbox: note.mailbox)
-                let date = iso.date(from: note.createdAt)?.formatted(date: .abbreviated, time: .standard) ?? note.createdAt
-                let id = message.map { "#"+$0.shortHex } ?? note.mailbox
-                let state = index < limit ? "In use" : "Saved"
-                return "\(state)   ·   \(id)   ·   \(date)\n\(note.text)"
-            }.joined(separator: "\n\n")
-            if rows.isEmpty { text.string = "Move a message from Inbox to Spam with Learn to save an example and ask the local model for a lesson. One-time moves skip learning." }
-            scroll.documentView = text
-            alert.accessoryView = scroll
-            alert.addButton(withTitle: "Close")
-            alert.runModal()
-        } catch { showMailError("Couldn’t load learning history", detail: "\(error)") }
+        let menu = NSMenu()
+        for agent in LearningInspector.Agent.allCases {
+            let item = menu.addItem(withTitle: agent.name + " agent", action: #selector(openAgentInspector(_:)), keyEquivalent: "")
+            item.tag = agent.rawValue
+            item.target = self
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: learningButton.bounds.maxY), in: learningButton)
+    }
+
+    @objc private func openAgentInspector(_ sender: NSMenuItem) {
+        guard let agent = LearningInspector.Agent(rawValue: sender.tag) else { return }
+        showInspector(agent: agent)
+    }
+
+    private func showInspector(preview: Bool = false, agent: LearningInspector.Agent = .spam) {
+        let inspector = LearningInspector(ctx: ctx, accountID: currentAccount,
+                                          message: selectedMessages().first, preview: preview, agent: agent)
+        inspector.onClose = { [weak self] in self?.settingsPane?.refreshAgentStatistics() }
+        presentAsModalWindow(inspector)
     }
 
     private func showDecisionHistory() {
@@ -1833,7 +1952,7 @@ final class MainViewController: NSViewController {
         do { notes = try ctx.store.notes(accountID: m.accountID, uid: m.uid, mailbox: m.mailbox) }
         catch { showMailError("Couldn’t load decision history", detail: "\(error)"); return }
         let labels = ["verdict": "Agent decision", "lesson": "Learned pattern", "user-move": "Moved to Spam",
-                      "user-unmove": "Rescued from Spam", "importance-exception": "Importance feedback",
+                      "user-unmove": "Rescued from Spam", "importance-exception": "Attention feedback", "attention": "Attention star feedback",
                       "spam-exception": "Spam feedback"]
         let history = notes.reversed().map { note in
             "\(labels[note.kind] ?? note.kind)  ·  \(note.createdAt)\n\(note.text)"
@@ -2121,21 +2240,65 @@ final class MainViewController: NSViewController {
         return true
     }
 
-    private func markSelected(flagged: Bool) {
-        updateStars(selectedMessages().filter { $0.isFlagged != flagged }, flagged: flagged)
+    private func markSelected(flagged: Bool, learn: Bool = false) {
+        updateStars(selectedMessages().filter { learn || $0.isFlagged != flagged }, flagged: flagged, learn: learn)
     }
 
-    private func updateStars(_ rows: [MailMessage], flagged: Bool) {
+    private func updateStars(_ rows: [MailMessage], flagged: Bool, learn: Bool = false) {
         guard !rows.isEmpty else { return }
-        Task {
+        let id = UUID()
+        let started = CACurrentMediaTime()
+        if learn {
+            finishMoves = false
+            starBatches[id] = StarBatch(account: rows[0].accountID, ids: Set(rows.map(\.shortID)))
+            refreshWorkingRows()
+            updateLearningButton()
+        }
+        let task = Task {
+            defer {
+                if learn {
+                    starBatches[id] = nil
+                    moveTasks[id] = nil
+                    refreshWorkingRows()
+                    updateLearningButton()
+                    updateAgentButton()
+                }
+            }
             var failures: [String] = []
+            var saved = 0
             for m in rows {
+                if Task.isCancelled || (learn && finishMoves) { break }
                 do {
-                    try await ctx.starByUser(m, flagged: flagged)
-                } catch { failures.append("#\(m.shortHex) · \(error)") }
+                    try await ctx.starByUser(m, flagged: flagged, learn: learn)
+                    saved += 1
+                } catch {
+                    if Task.isCancelled { break }
+                    failures.append("#\(m.shortHex) · \(error)")
+                }
+                if learn {
+                    starBatches[id]?.completed += 1
+                    updateLearningButton()
+                }
+            }
+            if learn {
+                starBatches[id]?.completed = rows.count
+                if saved > 0 {
+                    let label = flagged ? "needs attention" : "no attention needed"
+                    let count = rows.count == 1 ? "#\(rows[0].shortHex)" : "\(saved) of \(rows.count)"
+                    recentLesson = (rows[0].accountID, "✓ Learned \(count) · \(label)", Date().addingTimeInterval(15))
+                }
             }
             reloadMessages(preserveSelection: true)
             if !failures.isEmpty { showMailError("Couldn’t update \(failures.count) star(s)", detail: failures.prefix(4).joined(separator: "\n")) }
+            // Keep fast local corrections visible without delaying the writes.
+            let remaining = 1.5 - (CACurrentMediaTime() - started)
+            if learn && remaining > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+            }
+        }
+        if learn {
+            moveTasks[id] = task
+            updateAgentButton()
         }
     }
 
@@ -2203,10 +2366,7 @@ final class MainViewController: NSViewController {
         updateStatus()
     }
 
-    /// Star column: clicking the star toggles importance on that single row
-    /// (v0.15.3). Same persistence path as the context menu — IMAP STORE
-    /// \Flagged plus an importance example when turning the flag on — with
-    /// an optimistic local flip so the icon reacts immediately.
+    /// A direct click changes only the Attention star, with immediate visual feedback.
     @objc private func toggleFlagStar(_ sender: NSButton) {
         let row = sender.tag
         guard row >= 0, row < messages.count else { return }
@@ -2273,7 +2433,7 @@ final class MainViewController: NSViewController {
         ctx.loop.requestStop(immediate: true)
         syncTimerUI(false)
     }
-    /// Black button — graceful stop: finishes the current task first.
+    /// Gray button — graceful stop: finishes the current task first.
     @objc func finishStopAction() { finishMoves = true; ctx.loop.requestStop(immediate: false); syncTimerUI(false) }
     @objc private func timerSwitchAction(_ on: Bool) {
         ctx.loop.setAutoRun(on)
@@ -2574,6 +2734,7 @@ final class MainViewController: NSViewController {
         guard settingsPane?.view.isHidden != false else { return }
         if settingsPane == nil {
             let pane = SettingsPaneController(ctx: ctx)
+            pane.onInspect = { [weak self] agent in self?.showInspector(agent: agent) }
             pane.onClose = { [weak self] in self?.closeSettingsPane() }
             settingsPane = pane
             let pv = pane.view
@@ -2725,17 +2886,74 @@ final class MainViewController: NSViewController {
         applySort(col.identifier.rawValue)
     }
 
+    struct FolderPosition: Codable {
+        let changed: Date
+        let selected: Int?
+        let anchor: Int
+        let offset: CGFloat
+        func valid(at date: Date) -> Bool { (0..<3600).contains(date.timeIntervalSince(changed)) }
+    }
+
+    private var restoringFolder = false
+    private var positionKey: String {
+        "position.\(currentAccount.utf8.count).\(currentAccount).\(currentFolder)"
+    }
+
+    @objc private func mailScrollEnded(_ notification: Notification) { rememberPosition() }
+
+    private func rememberPosition() {
+        guard !updatingTables, !isSearchMode, !currentAccount.isEmpty, !messages.isEmpty else { return }
+        let visible = messageTable.visibleRect
+        let top = messageTable.rows(in: visible).location
+        let first = messages.indices.contains(top) ? top : 0
+        let selected = messageTable.selectedRow
+        let position = FolderPosition(changed: Date(),
+            selected: messages.indices.contains(selected) ? messages[selected].shortID : nil,
+            anchor: messages[first].shortID, offset: visible.minY - messageTable.rect(ofRow: first).minY)
+        if let data = try? JSONEncoder().encode(position) {
+            try? ctx.store.setMeta(positionKey, String(decoding: data, as: UTF8.self))
+        }
+    }
+
+    private func savedPosition() -> FolderPosition? {
+        guard let json = try? ctx.store.meta(positionKey),
+              let saved = try? JSONDecoder().decode(FolderPosition.self, from: Data(json.utf8)),
+              saved.valid(at: Date()) else { return nil }
+        return saved
+    }
+
+    private func setFolder(account: String, mailbox: String) {
+        restoringFolder = true
+        currentAccount = account
+        currentFolder = mailbox
+        let saved = ctx.settings.settings.uiLayout.folderSorts[account]?[mailbox]
+        let sort = saved.flatMap { Self.columnTitles[$0.column] == nil ? nil : $0 } ?? defaultSort
+        sortKey = sort.column
+        sortAsc = sort.ascending
+        updateHeaderArrows()
+    }
+
     /// First click sorts (ascending for text columns, descending for
     /// date/id); a repeat on the same column toggles the direction.
-    private func applySort(_ id: String) {
+    func applySort(_ id: String) {
+        guard !currentAccount.isEmpty, !currentFolder.isEmpty, Self.columnTitles[id] != nil else { return }
         if sortKey == id {
             sortAsc.toggle()
         } else {
             sortKey = id
             sortAsc = (id == "from" || id == "to" || id == "subject")
         }
+        do {
+            try ctx.settings.update {
+                $0.uiLayout.folderSorts[currentAccount, default: [:]][currentFolder] =
+                    FolderSort(column: sortKey, ascending: sortAsc)
+            }
+        } catch {
+            ctx.log.append(category: "errors", level: .warn, message: "Could not save folder sort: \(error)")
+        }
         updateHeaderArrows()
         reloadMessages()
+        rememberPosition()
     }
 
     /// Toolbar count label: messages in the open folder; while searching the
@@ -2855,6 +3073,79 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
         name == ctx.sync.spamMailbox(accountID: accountID) ? "\(name)  (spam)" : name
     }
 
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        guard tableView === messageTable else { return nil }
+        let id = NSUserInterfaceItemIdentifier("messageRow")
+        let view = tableView.makeView(withIdentifier: id, owner: self) as? MessageRowView ?? MessageRowView()
+        view.identifier = id
+        updateWorkingRow(view, at: row)
+        return view
+    }
+
+
+    @objc private func userScrolledMail(_ notification: Notification) {
+        nextFollowTime = CACurrentMediaTime() + 8
+    }
+
+    // Leave most of the viewport ahead of the agent in either sort direction.
+    static func followOffset(row: NSRect, visible: NSRect) -> CGFloat? {
+        guard visible.height >= row.height, row.height > 0 else { return nil }
+        let room = visible.height - row.height
+        if row.maxY > visible.maxY { return row.minY - visible.minY - room * 0.22 }
+        if row.minY < visible.minY { return row.minY - visible.minY - room * 0.78 }
+        return nil
+    }
+
+    private func followWorkingMessage() {
+        let now = CACurrentMediaTime()
+        guard now >= nextFollowTime, !updatingTables, messageTable.window?.isVisible == true,
+              !messageTable.isHiddenOrHasHiddenAncestor,
+              let task = ctx.loop.workingMessage, task.accountID == currentAccount,
+              task.mailbox == currentFolder,
+              let index = messages.firstIndex(where: { $0.uid == task.uid }),
+              index < messageTable.numberOfRows,
+              let clip = messageTable.enclosingScrollView?.contentView,
+              let offset = Self.followOffset(row: messageTable.rect(ofRow: index),
+                                             visible: messageTable.visibleRect) else { return }
+        var bounds = clip.bounds
+        bounds.origin.y += offset.rounded()
+        let target = clip.constrainBoundsRect(bounds).origin
+        guard target != clip.bounds.origin else { return }
+        nextFollowTime = now + 1.5
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            clip.scroll(to: target)
+            rememberPosition()
+        } else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.38
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                clip.animator().setBoundsOrigin(target)
+            } completionHandler: { [weak self] in
+                guard let self, self.currentAccount == task.accountID, self.currentFolder == task.mailbox else { return }
+                self.rememberPosition()
+            }
+        }
+    }
+
+    private func refreshWorkingRows() {
+        messageTable.enumerateAvailableRowViews { view, index in
+            self.updateWorkingRow(view, at: index)
+        }
+    }
+
+    private func updateWorkingRow(_ view: NSTableRowView, at index: Int) {
+        guard let row = view as? MessageRowView else { return }
+        guard messages.indices.contains(index) else {
+            row.isWorking = false
+            return
+        }
+        let message = messages[index]
+        let processing = ctx.loop.workingMessage.map { $0 == (message.accountID, message.mailbox, message.uid) } ?? false
+        row.isWorking = processing || starBatches.values.contains {
+            $0.account == message.accountID && $0.ids.contains(message.shortID)
+        }
+    }
+
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let key = tableColumn?.identifier.rawValue ?? ""
         if tableView === folderTable {
@@ -2910,13 +3201,6 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
         }
         guard row >= 0, row < messages.count else { return nil }
         let m = messages[row]
-        // v0.25.4: the row the agent is working on right now gets a bright
-        // blue wash. Label colours sit on top of it, so the text stays
-        // readable; the selection highlight draws over it as usual.
-        let working = ctx.loop.currentUID >= 0
-            && ctx.loop.currentUID == m.uid
-            && ctx.loop.currentAccountID == m.accountID && ctx.loop.currentMailbox == m.mailbox
-        func build() -> NSView? {
         switch key {
         case "id":
             let id = NSUserInterfaceItemIdentifier("idCell")
@@ -2995,14 +3279,14 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
                 button.action = #selector(toggleFlagStar(_:))
             }
             // The star is a control, not a label: clicking it toggles the
-            // importance flag on that row (v0.15.3).
+            // Attention star on that row (v0.15.3).
             let starOn = m.isFlagged
             if let img = NSImage(systemSymbolName: starOn ? "star.fill" : "star",
-                                 accessibilityDescription: "important") {
+                                 accessibilityDescription: "Attention star") {
                 button.image = img.withSymbolConfiguration(
                     NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)) ?? img
                 button.contentTintColor = starOn ? .systemOrange : .tertiaryLabelColor
-                button.toolTip = starOn ? "Remove importance star" : "Mark important"
+                button.toolTip = starOn ? "Remove Attention star" : "Set Attention star"
             }
             button.tag = row
             return wrapper
@@ -3015,16 +3299,6 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
             cell.toolTip = cell.textField?.stringValue
             return cell
         }
-        }
-        guard let cell = build() else { return nil }
-        cell.wantsLayer = true
-        cell.layer?.backgroundColor = working
-            ? NSColor.systemBlue.withAlphaComponent(0.45).cgColor
-            : NSColor.clear.cgColor
-        if working, ProcessInfo.processInfo.environment["MEA_DBG_TINT"] != nil {
-            fputs("TINT uid=\(m.uid) account=\(m.accountID) row=\(row)\n", stderr)
-        }
-        return cell
     }
 
     static func recipients(_ text: String, addresses: Bool) -> String {
@@ -3104,8 +3378,7 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
         if tv === folderTable {
             let row = tv.selectedRow
             if row >= 0, row < folderRows.count, !folderRows[row].isHeader {
-                currentAccount = folderRows[row].accountID
-                currentFolder = folderRows[row].name
+                setFolder(account: folderRows[row].accountID, mailbox: folderRows[row].name)
                 isSearchMode = false
                 searchField.stringValue = ""
                 reloadMessages()
@@ -3113,6 +3386,7 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
             return
         }
         guard tv === messageTable else { return }
+        rememberPosition()
         let row = tv.selectedRow
         self.ctx.log.append(category: "ui", message: "didSelectRow row=\(row) count=\(messages.count)")
         if row >= 0, row < messages.count { loadReading(uid: messages[row].uid, mailbox: messages[row].mailbox) }
@@ -3262,11 +3536,8 @@ extension MainViewController: NSToolbarDelegate {
         case TI.stop:
             return make(id, symbol: "stop.fill", label: "Stop now (forced)", key: ".", mods: .command, action: #selector(stopAction), tint: .systemRed)
         case TI.finishStop:
-            // v0.25.5: plain template glyph — the toolbar renders templates
-            // at full label strength; the old pre-tinted labelColor palette
-            // image drew visibly lighter than the Chat/Log/Settings glyphs.
-            return make(id, symbol: "stopwatch", label: "Finish & stop (graceful)",
-                        key: ".", mods: [.command, .option], action: #selector(finishStopAction))
+            return make(id, symbol: "stop.fill", label: "Finish & stop (graceful)",
+                        key: ".", mods: [.command, .option], action: #selector(finishStopAction), tint: .systemGray)
         case TI.timerSwitch:
             let item = NSToolbarItem(itemIdentifier: id)
             item.label = "Timer"

@@ -88,7 +88,7 @@ final class Classifiers {
             s += spamExamples.map { "- \(guarded($0.sender)) | \(guarded($0.subject))" }.joined(separator: "\n") + "\n\n"
         }
         if !importantExamples.isEmpty {
-            s += "Known important examples:\n"
+            s += "Examples needing attention:\n"
             s += importantExamples.map { "- \(guarded($0.sender)) | \(guarded($0.subject))" }.joined(separator: "\n") + "\n\n"
         }
         return (s, fired, replacements)

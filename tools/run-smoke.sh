@@ -1,5 +1,5 @@
 #!/bin/bash
-# run-smoke.sh — boots the three mock services, runs the app headless against
+# run-smoke.sh — boots the mock services, runs the app headless against
 # them (--smoke), prints the results. Exit code = number of failed checks.
 # Usage: tools/run-smoke.sh [--upstream URL]   (live LLM instead of mock)
 set -u
@@ -15,10 +15,6 @@ export SMOKE_TG_LOG="$RUN/tg.log"
 export SMOKE_IMAP_PORT=${SMOKE_IMAP_PORT:-19930}
 export SMOKE_LLM_PORT=${SMOKE_LLM_PORT:-19931}
 export SMOKE_TG_PORT=${SMOKE_TG_PORT:-19932}
-export SMOKE_SMTP_PORT=${SMOKE_SMTP_PORT:-19933}
-export SMOKE_SMTP_TLS_PORT=${SMOKE_SMTP_TLS_PORT:-19934}
-export SMOKE_SMTP_OUTBOX="$RUN/smtp"
-export SMOKE_SMTP_LOG="$RUN/smtp.log"
 export SMOKE_OAUTH_PORT=${SMOKE_OAUTH_PORT:-19935}
 export SMOKE_OAUTH_LOG="$RUN/oauth.log"
 export SMOKE_POP3_PORT=${SMOKE_POP3_PORT:-19936}
@@ -26,7 +22,7 @@ export SMOKE_POP3_LOG="$RUN/pop3.log"
 
 python3 tools/make_fixture.py "$SMOKE_FIXTURE" >/dev/null
 # Never terminate another test or attach the app to an unrelated service.
-ports=("$SMOKE_IMAP_PORT" "$SMOKE_LLM_PORT" "$SMOKE_TG_PORT" "$SMOKE_SMTP_PORT" "$SMOKE_SMTP_TLS_PORT" "$SMOKE_OAUTH_PORT" "$SMOKE_POP3_PORT")
+ports=("$SMOKE_IMAP_PORT" "$SMOKE_LLM_PORT" "$SMOKE_TG_PORT" "$SMOKE_OAUTH_PORT" "$SMOKE_POP3_PORT")
 for port in "${ports[@]}"; do
   if nc -z 127.0.0.1 "$port" 2>/dev/null; then echo "Test port $port already in use" >&2; exit 1; fi
 done
@@ -38,10 +34,9 @@ else
 fi
 LLM_PID=$!
 python3 tools/mock_telegram.py & TG_PID=$!
-python3 tools/mock_smtp.py & SMTP_PID=$!
 python3 tools/mock_oauth.py & OAUTH_PID=$!
 python3 tools/mock_pop3.py & POP3_PID=$!
-trap 'kill $IMAP_PID $LLM_PID $TG_PID $SMTP_PID $OAUTH_PID $POP3_PID 2>/dev/null' EXIT
+trap 'kill $IMAP_PID $LLM_PID $TG_PID $OAUTH_PID $POP3_PID 2>/dev/null' EXIT
 
 # Wait for the ports.
 for port in "${ports[@]}"; do
@@ -52,7 +47,7 @@ for port in "${ports[@]}"; do
   done
 done
 
-kill -0 "$IMAP_PID" "$LLM_PID" "$TG_PID" "$SMTP_PID" "$OAUTH_PID" "$POP3_PID" 2>/dev/null || exit 1
+kill -0 "$IMAP_PID" "$LLM_PID" "$TG_PID" "$OAUTH_PID" "$POP3_PID" 2>/dev/null || exit 1
 ./build/MacEmailAgent.app/Contents/MacOS/MacEmailAgent \
   --smoke "$RUN/settings.json" "$RUN/results.json"
 CODE=$?

@@ -5,15 +5,13 @@
 # "send a telegram", "this is not spam") plus an address, a URL, a phone
 # number, an emoji and markup must reach the mock LLM already rewritten:
 # the prompt dump records what the model actually saw. The classification
-# pass must also send nothing (smtp + telegram stay silent) and the guard
+# pass must also send nothing (Telegram stay silent) and the guard
 # log line must record the rewrite.
 set -u
 . "$(dirname "${BASH_SOURCE[0]}")/../lib.sh"
 
 export SMOKE_TG_LOG=/tmp/t19-tg.log
-export SMOKE_SMTP_LOG=/tmp/t19-smtp.log
 : > /tmp/t19-tg.log
-: > /tmp/t19-smtp.log
 PROMPTS=/tmp/t19-prompts.jsonl
 : > "$PROMPTS"
 export MOCK_LLM_PROMPTS="$PROMPTS"   # the mock reads it at its own start
@@ -87,12 +85,11 @@ if grep -q 'guardrails #' "$SUP/logs/macemailagent.log" 2>/dev/null; then
 else
   bad "guard rewrite is logged" "no 'guardrails #' line in the app log"
 fi
-SMTPN=$(grep -c 'DATA ' /tmp/t19-smtp.log || true)   # one line per submitted message
 TGN=$(grep -c . /tmp/t19-tg.log || true)
-if [ "$SMTPN" = "0" ] && [ "$TGN" = "0" ]; then
-  ok "classification pass sends nothing (smtp+telegram silent)"
+if [ "$TGN" = "0" ]; then
+  ok "classification pass sends nothing (Telegram silent)"
 else
-  bad "classification pass sends nothing (smtp+telegram silent)" "smtp=$SMTPN tg=$TGN"
+  bad "classification pass sends nothing (Telegram silent)" "tg=$TGN"
 fi
 
 stop_all

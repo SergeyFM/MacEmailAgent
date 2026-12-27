@@ -10,9 +10,11 @@ SMOKE_IMAP_PORT=29930 python3 tools/mock_imap.py >"$tmp/imap" 2>&1 &
 imap=$!
 SMOKE_TG_PORT=29932 python3 tools/mock_telegram.py >"$tmp/tg" 2>&1 &
 tg=$!
-trap 'kill "$imap" "$tg" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+SMOKE_LLM_PORT=29931 SMOKE_LLM_LOG="$tmp/llm.log" python3 tools/mock_llm.py >"$tmp/model" 2>&1 &
+model=$!
+trap 'kill "$imap" "$tg" "$model" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 sleep 1
-kill -0 "$imap" "$tg"
+kill -0 "$imap" "$tg" "$model"
 MEA_TEST_ROOT="$tmp" "$tmp/flows"
 test ! -s "$SMOKE_TG_LOG"
 MEA_TEST_ROOT="$tmp" "$tmp/flows" --sync-animation

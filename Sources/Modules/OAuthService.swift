@@ -1,8 +1,7 @@
 // OAuthService.swift — refresh-token exchange for SASL XOAUTH2 (OAuth2
 // sprint, v0.6.0). One POST per token per expiry window, cached in memory;
 // the access token itself is never persisted (settings keep the refresh
-// token only). Used by SyncEngine (IMAP AUTHENTICATE XOAUTH2) and
-// SendingService (SMTP AUTH XOAUTH2).
+// token only). Used by SyncEngine (IMAP AUTHENTICATE XOAUTH2).
 
 import Foundation
 

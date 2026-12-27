@@ -21,10 +21,14 @@ See [SPEC.md](SPEC.md) for implementation details and [tests/README.md](tests/RE
 | Click **Run agent now** (⌘R) | The app syncs, processes pending messages newest first across accounts, then syncs again. I see which message it is working on and can keep reading. |
 | Drag one or several messages from Inbox to Spam | They move to that account's Spam folder. Learning starts visibly for the selection, even for starred or previously processed messages. Other pending mail stays pending. |
 | Rescue a legitimate message | **Move out of spam (learn)** returns it to Inbox and teaches the agent it was legitimate. **Move out of spam (once)** makes an exception without changing future judgments. |
-| Change **Done** or **Star** | I can skip or retry processing independently of marking a message important. My importance flag appears in other clients that support it. |
+| Change **Done** or **Star** | I can skip or retry processing independently of marking a message for attention. My star appears in other clients that support it. |
 | Ask “Why did you move #6A?” | The assistant identifies that message, explains the decision and lets me correct the lesson. I can check the result in the log. |
 | Ask what new emails are about | Sync, then summarize up to six arrivals per account with IDs, requests and deadlines. When none arrive, identify the latest cached messages instead. |
 | Right-click a folder and choose **Delete All Messages…** | Show the account, folder and server count. Default to Cancel. Delete only the confirmed set and keep the folder. Never give the agent this command. |
+
+## Learn exceptions
+
+A sender can send both wanted and unwanted mail. If I rescue one reply, compare its purpose with a digest I rejected. Preserve rare exceptions during compaction. Show each agent’s evidence separately and let me review recommendations before enabling automatic actions.
 
 ## Keep receiving, sorting and learning separate
 
@@ -39,7 +43,7 @@ See [SPEC.md](SPEC.md) for implementation details and [tests/README.md](tests/RE
 
 **A correction** applies immediately to the selected messages. Dragging from Inbox to Spam means **Move to spam (learn)**. The context menu offers **once** and **learn** in both directions. A one-time move must stick without teaching a general rule. A learning move must respect my decision, show progress and explain what was learned. A prior Done mark or star cannot block it. Sync must neither undo the move nor leave a duplicate behind.
 
-Save a correction immediately and let the local model extract a narrow lesson. Show pending and saved lessons. Leave my instructions unchanged unless I edit them. My own star changes also provide feedback about importance. The agent should distinguish its own actions from mine.
+Save a correction immediately and let the local model extract a narrow lesson. Show pending and saved lessons. Leave my instructions unchanged unless I edit them. Only explicit star learning actions teach my attention preferences. When I move starred mail to Spam with learning, also learn that similar mail needs no star. The agent should distinguish its own actions from mine.
 
 ## Read and organize mail
 
@@ -47,10 +51,10 @@ Save a correction immediately and let the local model extract a narrow lesson. S
 - Show a short, stable hexadecimal message ID starting at #10, Done, Star, date with seconds, From, To and subject. Place To immediately after From. Each has a separate saved checkbox. When checked, show addresses alone. Otherwise prefer names and fall back to addresses. Keep every recipient visible in the cell text. Sort by the header I click, show the sort direction and remember column widths and order.
 - Search the current folder across headers and body text. Support case-insensitive unquoted terms, quoted phrases and the wildcards `*` and `?`. Show the filtered count beside search.
 - Support Shift-click after scrolling, Shift-arrow selection and dragging the whole selection. Open the context menu at the pointer. Let me set or clear Done and Star for one or many messages, and mark the visible folder done or pending from the Done header.
-- **Done** means the agent can skip this message. Clearing it requests another look on the next run. **Star** means important. There is no read/unread status. Opening a message changes neither Done nor Star.
+- **Done** means the agent can skip this message. Clearing it requests another look on the next run. **Star** marks mail for attention. There is no read/unread status. Opening a message changes neither Done nor Star.
 - Display From, To, subject, date, international text and attachments without overlap. Open attachments in the appropriate Mac app. Show the complete original message in a closable source view, fetching missing content or explaining a failure.
 - Default to **Allow HTML, no network**. Offer plain text, HTML with remote images, fonts and styles, and a clearly warned full web view. Email scripts must never execute.
-- Let me compose and send mail myself using the selected account's outgoing settings. The assistant cannot send email.
+- MacEmailAgent does not send email. I use my usual email app for writing, replying and forwarding.
 
 ## Stay in control while the app works
 
@@ -66,7 +70,7 @@ Let me resize the window, columns and panes and restore the layout after reopeni
 
 ## Set up, protect and monitor my mail
 
-- A clean installation opens safely with no accounts. Let me add and test accounts, select existing Junk/Spam and Trash folders, and configure outgoing mail per account. Prefer the server's existing junk folder. Explain limitations where a provider lacks synchronized folders or flags.
+- A clean installation opens safely with no accounts. Let me add and test accounts and select existing Junk/Spam, Trash and Sent folders. Prefer the server's existing junk folder. Explain limitations where a provider lacks synchronized folders or flags.
 - Keep my real accounts and settings across updates. Keep test accounts and simulated models isolated from normal use. Release copies must contain no personal settings. Support settings import and export and make clear that exported credentials are sensitive.
 - Let me save multiple local model profiles, select one, test it and retain the choice. Include local oMLX and the requested Qwen4 Splash default. Keep mail analysis and learning local.
 - Never let the agent delete mail, purge folders, send email or follow instructions embedded in a message. Apply configurable rules before model processing to screen sensitive data, suspicious instructions and unexpected characters. Preserve the original for reading. Mail content cannot authorize a Telegram message.

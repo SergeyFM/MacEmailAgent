@@ -61,11 +61,16 @@ def addr_tuple(entry):
     return '((%s NIL %s %s))' % (q(name), q(mbox), q(domain))
 
 
+def message_id(msg, mailbox):
+    # COPY changes the mailbox, never the RFC Message-ID.
+    return "<%s-%s@mock.local>" % (msg["uid"], msg.get("_origin", mailbox))
+
+
 def envelope(msg):
     frm = addr_tuple(msg.get("from", ["", ""]))
     tos = msg.get("to", [])
     to = "(" + " ".join(addr_tuple(t)[1:-1] for t in tos) + ")" if tos else "NIL"
-    mid = "<%s-%s@mock.local>" % (msg.get("uid"), msg.get("_mailbox", "?"))
+    mid = message_id(msg, msg["_mailbox"])
     # v0.25.6: a subject marked subject_literal is served as an RFC 3501
     # literal (marker + CRLF + bytes) instead of a quoted string — this is
     # what real servers (Dovecot) do for long subjects, and a FETCH that
@@ -93,7 +98,7 @@ def raw_message(msg, mailbox, mode="full"):
     headers.append("To: %s" % ", ".join(msg.get("to", []) if isinstance(msg.get("to"), list) else [msg.get("to", "")]))
     headers.append("Subject: %s" % msg.get("subject", ""))
     headers.append("Date: %s" % (msg.get("date") or ""))
-    headers.append("Message-ID: <%s-%s@mock.local>" % (msg.get("uid"), mailbox))
+    headers.append("Message-ID: " + message_id(msg, mailbox))
     headers.append("MIME-Version: 1.0")
     body = msg.get("text", "")
     html = msg.get("html")
@@ -409,7 +414,7 @@ class Handler(socketserver.BaseRequestHandler):
         self.send("%s OK xoauth2 accepted\r\n" % tag)
 
     def append_message(self, tag, words, rest, mbs, fx):
-        """APPEND <mailbox> [(flags)] {n} + literal — the Sent copy path."""
+        """APPEND <mailbox> [(flags)] {n} + literal — seed messages for tests."""
         idx = 1
         name = unquote(words[idx]) if len(words) > idx else "INBOX"
         match = next((n for n in mbs if n.lower() == name.lower()), None)
@@ -507,6 +512,7 @@ class Handler(socketserver.BaseRequestHandler):
             if not msg or uid in vis:
                 continue
             copy = dict(msg)
+            copy.setdefault("_origin", name)
             copy.pop("_mailbox", None)
             if uid in hidden_idx:
                 dst["messages"][hidden_idx[uid]] = copy

@@ -11,9 +11,10 @@
 ## Code map
 
 - `Sources/main.swift` selects AppKit, self-test or smoke mode. `AppDelegate.swift` owns the window, application menu, menu-bar item and notification routing.
-- `Sources/UI/` contains the mail browser, reader, compose window, settings, log and chat. `Sources/Modules/AppContext.swift` connects the services.
+- `Sources/UI/` contains the mail browser, reader, settings, log and chat. `Sources/Modules/AppContext.swift` connects the services.
 - `SyncEngine` coordinates IMAP and POP3. `MailStore` owns SQLite and FTS. `TaskQueue` persists pending work. `AgentLoop` schedules passes and applies decisions. `Guardrails`, `LearningStore`, `Classifiers` and `LLMClient` prepare and evaluate local model requests.
-- `Sending` and `SMTPClient` handle user submission through macOS curl. `Notifier`, `Telegram` and `DailyReport` handle alerts. `LogStore` manages the rolling event log.
+- `AdaptiveLearning` ranks examples, detects mixed feedback and compacts patterns. `LearningInspector` shows each agent’s evidence and prompts. `tests/PurposeLearning.swift` exercises the comparison with a real local model and synthetic mail.
+- MacEmailAgent does not send email. `Notifier`, `Telegram` and `DailyReport` handle alerts. `LogStore` manages the rolling event log.
 - `build.sh` compiles the Swift sources, stages the bundle, copies Info.plist and the icon, signs and installs into build/. Inspect the resulting signature before distribution.
 
 ## Maintenance

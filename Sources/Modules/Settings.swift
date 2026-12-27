@@ -16,7 +16,7 @@ struct AccountSettings: Codable, Equatable {
     var password: String = "" // stored in the settings file (SPEC §10.5)
     var initialSyncLimit: Int = 1500   // newest N messages fetched on first sync
     var trashFolderName: String = "Trash"   // delete sprint: expunge target (§5.3)
-    var sentFolderName: String = "Sent"     // sending sprint: APPEND target
+    var sentFolderName: String = "Sent"     // Protect this folder from Trash and Spam actions
     var spamFolderName: String = ""         // empty = auto-detect (Junk/Spam attribute or name)
     // OAuth2 sprint (v0.6.0): password | oauth2 (SASL XOAUTH2 via refresh token)
     var authMethod: String = "password"
@@ -28,10 +28,6 @@ struct AccountSettings: Codable, Equatable {
     var oauth2ClientSecret: String = ""
     var oauth2RefreshToken: String = ""
     var oauth2Scope: String = ""        // space-separated; optional
-    // v0.22.0: sending belongs to the account — each mailbox carries its
-    // own SMTP submission settings (the global `smtp` block stays as the
-    // fallback for files written before this field existed).
-    var smtp = SMTPSettings()
 }
 
 extension AccountSettings {
@@ -58,49 +54,6 @@ extension AccountSettings {
         oauth2ClientSecret = try c.decodeIfPresent(String.self, forKey: .oauth2ClientSecret) ?? ""
         oauth2RefreshToken = try c.decodeIfPresent(String.self, forKey: .oauth2RefreshToken) ?? ""
         oauth2Scope = try c.decodeIfPresent(String.self, forKey: .oauth2Scope) ?? ""
-        smtp = try c.decodeIfPresent(SMTPSettings.self, forKey: .smtp) ?? SMTPSettings()
-    }
-}
-
-/// Submission-port SMTP (SPEC §4.1): 587 STARTTLS with 465 implicit-TLS
-/// fallback, AUTH PLAIN/LOGIN. Disabled until configured.
-struct SMTPSettings: Codable, Equatable {
-    var enabled: Bool = false
-    var host: String = ""
-    var port: Int = 587
-    var tls: String = "starttls"   // starttls | implicit | none
-    var auth: String = "plain"     // plain | login | oauth2 (account refresh token)
-    var user: String = ""
-    var password: String = ""
-    var fromAddress: String = ""
-    var timeoutSeconds: Int = 120
-
-    init(enabled: Bool = false, host: String = "", port: Int = 587,
-         tls: String = "starttls", auth: String = "plain", user: String = "",
-         password: String = "", fromAddress: String = "", timeoutSeconds: Int = 120) {
-        self.enabled = enabled
-        self.host = host
-        self.port = port
-        self.tls = tls
-        self.auth = auth
-        self.user = user
-        self.password = password
-        self.fromAddress = fromAddress
-        self.timeoutSeconds = timeoutSeconds
-    }
-
-    init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init()
-        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? enabled
-        host = try c.decodeIfPresent(String.self, forKey: .host) ?? host
-        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? port
-        tls = try c.decodeIfPresent(String.self, forKey: .tls) ?? tls
-        auth = try c.decodeIfPresent(String.self, forKey: .auth) ?? auth
-        user = try c.decodeIfPresent(String.self, forKey: .user) ?? user
-        password = try c.decodeIfPresent(String.self, forKey: .password) ?? password
-        fromAddress = try c.decodeIfPresent(String.self, forKey: .fromAddress) ?? fromAddress
-        timeoutSeconds = try c.decodeIfPresent(Int.self, forKey: .timeoutSeconds) ?? timeoutSeconds
     }
 }
 
@@ -194,10 +147,20 @@ struct ClassificationSettings: Codable, Equatable {
     var spamThresholdHigh: Double = 0.9      // P(spam) >= high → move to spam
     var spamThresholdLow: Double = 0.1       // P(spam) <= low → definitely ham
     var minExamplesForHeuristic: Int = 10    // below this: prompts only, model judges
-    var fewShotExamples: Int = 3             // examples injected into prompts
+    var fewShotExamples: Int = 3             // matching patterns per agent (legacy settings key)
 }
 
 struct PromptSettings: Codable, Equatable {
+    var compactDaily = true
+    var compactHour = 3
+    var moveSpam = true
+    var applyStars = true
+    var learnSpam = true
+    var learnStars = true
+    var chatHistory = true
+    var briefingSize = 6
+    var assistantPrompt = "Keep replies concise. Highlight deadlines and the next step. Distinguish requests from background information."
+
     // Placeholders are filled by the pipeline; unknown {{x}} stay literal.
     var spamPrompt: String = """
     You classify email as spam or not. Reply with JSON: \
@@ -206,9 +169,9 @@ struct PromptSettings: Codable, Equatable {
     When in doubt, prefer your own judgment — the examples are a guide.
     """
     var importancePrompt: String = """
-    You judge whether an email is important (needs the user's attention). \
+    Decide whether the user would want to notice or revisit this email. \
     Reply with JSON: {"verdict":"important"|"normal","confidence":0..1,\
-    "reason":"one sentence"}. Important = meeting, deadline, invoice, \
+    "reason":"one sentence"}. Attention examples include a meeting, deadline, invoice, \
     direct question, or anything the user would want flagged.
     """
     var dailyReportPrompt: String = """
@@ -216,6 +179,26 @@ struct PromptSettings: Codable, Equatable {
     {{new_messages}}, {{spam_detected}}, {{spam_moved}}, {{important_flagged}}, \
     {{errors}}. Two or three sentences, friendly, no lists of messages.
     """
+}
+
+extension PromptSettings {
+    init(from decoder: Decoder) throws {
+        self.init()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        compactDaily = try c.decodeIfPresent(Bool.self, forKey: .compactDaily) ?? true
+        compactHour = min(23, max(0, try c.decodeIfPresent(Int.self, forKey: .compactHour) ?? 3))
+        moveSpam = try c.decodeIfPresent(Bool.self, forKey: .moveSpam) ?? moveSpam
+        applyStars = try c.decodeIfPresent(Bool.self, forKey: .applyStars) ?? applyStars
+        learnSpam = try c.decodeIfPresent(Bool.self, forKey: .learnSpam) ?? learnSpam
+        learnStars = try c.decodeIfPresent(Bool.self, forKey: .learnStars) ?? learnStars
+        chatHistory = try c.decodeIfPresent(Bool.self, forKey: .chatHistory) ?? chatHistory
+        briefingSize = try c.decodeIfPresent(Int.self, forKey: .briefingSize) ?? briefingSize
+        assistantPrompt = try c.decodeIfPresent(String.self, forKey: .assistantPrompt) ?? assistantPrompt
+        spamPrompt = try c.decodeIfPresent(String.self, forKey: .spamPrompt) ?? spamPrompt
+        importancePrompt = try c.decodeIfPresent(String.self, forKey: .importancePrompt) ?? importancePrompt
+        dailyReportPrompt = try c.decodeIfPresent(String.self, forKey: .dailyReportPrompt) ?? dailyReportPrompt
+        briefingSize = min(12, max(1, briefingSize))
+    }
 }
 
 struct NotificationSettings: Codable, Equatable {
@@ -280,6 +263,11 @@ struct TableLayoutSettings: Codable, Equatable {
     var widths: [String: Double] = [:]
 }
 
+struct FolderSort: Codable, Equatable {
+    var column = "date"
+    var ascending = false
+}
+
 /// Window layout the user dragged the dividers to (v0.13.0): column widths
 /// and the chat/log panel heights are restored on the next launch.
 struct UILayoutSettings: Codable, Equatable {
@@ -291,6 +279,8 @@ struct UILayoutSettings: Codable, Equatable {
     var windowHeight: Double = 780
     var windowX: Double = -1            // -1 = centre the window
     var windowY: Double = -1
+    // Account ID → exact mailbox name. Column layout stays shared.
+    var folderSorts: [String: [String: FolderSort]] = [:]
     var tables: [String: TableLayoutSettings] = [:]
 }
 
@@ -308,6 +298,7 @@ extension UILayoutSettings {
         windowHeight = try c.decodeIfPresent(Double.self, forKey: .windowHeight) ?? windowHeight
         windowX = try c.decodeIfPresent(Double.self, forKey: .windowX) ?? windowX
         windowY = try c.decodeIfPresent(Double.self, forKey: .windowY) ?? windowY
+        folderSorts = try c.decodeIfPresent([String: [String: FolderSort]].self, forKey: .folderSorts) ?? [:]
         tables = try c.decodeIfPresent([String: TableLayoutSettings].self, forKey: .tables) ?? tables
     }
 }
@@ -323,11 +314,10 @@ struct AppSettings: Codable, Equatable {
     var notifications = NotificationSettings()
     var logging = LoggingSettings()
     var expunge = ExpungeSettings()
-    var smtp = SMTPSettings()
     var uiLayout = UILayoutSettings()
     /// v0.18.0: regex guardrails between the mailbox and the LLM/agent.
     var guardrails = GuardrailSettings()
-    /// v0.18.0: accept missing/invalid server certificates (IMAP/POP3/SMTP).
+    /// v0.18.0: accept missing/invalid server certificates (IMAP/POP3).
     var tlsIgnoreCertErrors: Bool = false
     /// v0.20.0: reading-pane rendering — fullWeb | htmlMedia | htmlLocal | text.
     var readingViewMode: String = "htmlLocal"
@@ -351,9 +341,6 @@ struct AppSettings: Codable, Equatable {
         var issues: [String] = []
         if schemaVersion != 1 { issues.append("Unsupported settings schemaVersion \(schemaVersion) (expected 1).") }
         for acc in accounts {
-            if acc.smtp.enabled && (acc.smtp.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(1...65535).contains(acc.smtp.port)) {
-                issues.append("Enter the outgoing server and a valid port for \(acc.username).")
-            }
             if acc.id.trimmingCharacters(in: .whitespaces).isEmpty { issues.append("Account: id must not be empty.") }
             if acc.id.contains("|") { issues.append("Account IDs cannot contain |.") }
             let folderNames = ["INBOX", acc.spamFolderName, acc.trashFolderName, acc.sentFolderName]
@@ -374,12 +361,6 @@ struct AppSettings: Codable, Equatable {
         }
         let ids = accounts.map { $0.id }
         if Set(ids).count != ids.count { issues.append("Accounts: duplicate ids.") }
-        if smtp.enabled {
-            if smtp.host.trimmingCharacters(in: .whitespaces).isEmpty { issues.append("SMTP: host is required when enabled.") }
-            if !(1...65535).contains(smtp.port) { issues.append("SMTP: port must be 1...65535.") }
-            if !["starttls", "implicit", "none"].contains(smtp.tls) { issues.append("SMTP: tls must be starttls, implicit or none.") }
-            if !["plain", "login", "oauth2"].contains(smtp.auth) { issues.append("SMTP: auth must be plain, login or oauth2.") }
-        }
         if let url = URL(string: llm.activeBaseURL), SetupDiscovery.local(url) {
             if llm.activeModel.isEmpty { issues.append("Choose a local model.") }
         } else { issues.append("Use a local HTTP or HTTPS model URL on localhost or loopback.") }
@@ -396,7 +377,7 @@ struct AppSettings: Codable, Equatable {
         if !(0.0...1.0).contains(c.spamThresholdLow) { issues.append("Classification: low threshold must be 0...1.") }
         if c.spamThresholdLow > c.spamThresholdHigh { issues.append("Classification: low threshold must be <= high threshold.") }
         if c.seedLimit < 1 { issues.append("Sorting & learning needs at least one message per folder.") }
-        if c.fewShotExamples < 0 || c.fewShotExamples > 10 { issues.append("Choose 0 to 10 examples per category.") }
+        if c.fewShotExamples < 0 || c.fewShotExamples > 10 { issues.append("Choose 0 to 10 patterns per agent.") }
         if notifications.telegramCommandsSince != nil && (notifications.telegramBotToken.isEmpty || (Int64(notifications.telegramChatID) ?? 0) <= 0) {
             issues.append("Agent chat requires a private Telegram chat with a positive numeric ID.")
         }
@@ -431,7 +412,7 @@ struct AppSettings: Codable, Equatable {
 
 extension AppSettings {
     // Lenient decoding, same reason as AccountSettings: missing blocks
-    // (uiLayout, smtp, …) fall back to their defaults.
+    // (uiLayout, …) fall back to their defaults.
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
@@ -442,7 +423,6 @@ extension AppSettings {
         notifications = try c.decodeIfPresent(NotificationSettings.self, forKey: .notifications) ?? NotificationSettings()
         logging = try c.decodeIfPresent(LoggingSettings.self, forKey: .logging) ?? LoggingSettings()
         expunge = try c.decodeIfPresent(ExpungeSettings.self, forKey: .expunge) ?? ExpungeSettings()
-        smtp = try c.decodeIfPresent(SMTPSettings.self, forKey: .smtp) ?? SMTPSettings()
         uiLayout = try c.decodeIfPresent(UILayoutSettings.self, forKey: .uiLayout) ?? UILayoutSettings()
         readingViewMode = try c.decodeIfPresent(String.self, forKey: .readingViewMode) ?? "htmlLocal"
         toEmailOnly = try c.decodeIfPresent(Bool.self, forKey: .toEmailOnly) ?? false

@@ -64,7 +64,7 @@ def decide(body):
 
     m = re.search(r"uid (\d+)", user)
     low = user.lower().split("known ")[0]
-    if "Evaluate spam and importance together" in sys_text:
+    if "The verdict must be exactly one of" in sys_text:
         def matches(keys):
             return any(re.search(r"\b" + re.escape(k) + r"\b", low) for k in keys)
         verdict = "spam" if matches(SPAM_KEYS) else "important" if matches(IMP_KEYS) else "ordinary"

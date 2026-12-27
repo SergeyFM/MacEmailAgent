@@ -18,18 +18,7 @@
       "oauth2ClientID": "",
       "oauth2ClientSecret": "",
       "oauth2RefreshToken": "",
-      "oauth2Scope": "",
-      "smtp": {
-        "enabled": false,
-        "host": "smtp.example.org",
-        "port": 587,
-        "tls": "starttls",
-        "auth": "plain",
-        "user": "me@example.org",
-        "password": "",
-        "fromAddress": "me@example.org",
-        "timeoutSeconds": 120
-      }
+      "oauth2Scope": ""
     }
   ],
   "llm": {

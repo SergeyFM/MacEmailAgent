@@ -671,26 +671,7 @@ actor SyncEngine {
         return .init(ok: true, reason: "moved uid \(uid) to \(target)", destinationUID: copiedUID, destinationMailbox: target)
     }
 
-    /// Sent copy after an SMTP submission: IMAP APPEND into the account's
-    /// Sent folder (sending sprint). The delta-sync sweep picks the new uid
-    /// up on the next pass like any other arrival.
-    func appendSent(accountID: String, raw: String) async throws -> Bool {
-        await acquire(accountID)
-        defer { release(accountID) }
-        try Task.checkCancellation()
-        guard let acc = account(accountID) else { return false }
-        let c = try await client(for: acc)
-        guard c.capabilities.canAppend else {
-            log.append(category: "mail", level: .warn,
-                       message: "provider \(c.providerLabel) cannot APPEND — no Sent copy")
-            return false
-        }
-        _ = try await c.append(mailbox: acc.sentFolderName, flags: ["\\Seen"], literal: raw)
-        log.append(category: "mail", message: "sent copy appended to \(acc.sentFolderName) (\(raw.count) bytes)")
-        return true
-    }
-
-    func markFlagged(accountID: String, uid: Int, mailbox: String? = nil, flagged: Bool, expectedID: Int? = nil) async throws -> MoveResult {
+    func markFlagged(accountID: String, uid: Int, mailbox: String? = nil, flagged: Bool, expectedID: Int? = nil, allowUnchanged: Bool = false) async throws -> MoveResult {
         await acquire(accountID)
         defer { release(accountID) }
         try Task.checkCancellation()
@@ -702,6 +683,7 @@ actor SyncEngine {
         if let expectedID, m.shortID != expectedID { return .init(ok: false, reason: "Message changed. Sync and retry.") }
         let hasFlag = m.isFlagged
         if hasFlag == flagged {
+            if allowUnchanged { return .init(ok: true, reason: "Star already matches preference") }
             return .init(ok: false, reason: "uid \(uid) already \(flagged ? "flagged" : "unflagged")")
         }
         let c = try await client(for: acc)

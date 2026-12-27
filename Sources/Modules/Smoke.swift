@@ -31,9 +31,6 @@ enum Smoke {
         let imapPort = env["SMOKE_IMAP_PORT"] ?? "19930"
         let llmPort = env["SMOKE_LLM_PORT"] ?? "19931"
         let tgPort = env["SMOKE_TG_PORT"] ?? "19932"
-        let smtpPort = env["SMOKE_SMTP_PORT"] ?? "19933"
-        let smtpOutbox = env["SMOKE_SMTP_OUTBOX"] ?? "/tmp/mea-smoke-smtp"
-        let smtpLogPath = env["SMOKE_SMTP_LOG"] ?? "/tmp/mea-smoke-smtp.log"
         let fixturePath = env["SMOKE_FIXTURE"] ?? "/tmp/mea-smoke-fixture.json"
         let imapLogPath = env["SMOKE_IMAP_LOG"] ?? "/tmp/mea-smoke-imap.log"
         let oauthLogReset = env["SMOKE_OAUTH_LOG"] ?? "/tmp/mea-smoke-oauth.log"
@@ -49,9 +46,6 @@ enum Smoke {
         try? "".write(toFile: imapLogPath, atomically: true, encoding: .utf8)
         try? "".write(toFile: oauthLogReset, atomically: true, encoding: .utf8)
         try? "".write(toFile: tgLogPath, atomically: true, encoding: .utf8)
-        try? "".write(toFile: smtpLogPath, atomically: true, encoding: .utf8)
-        try? FileManager.default.removeItem(atPath: smtpOutbox)
-        try? FileManager.default.createDirectory(atPath: smtpOutbox, withIntermediateDirectories: true)
 
         // Settings pointing at the mock services.
         var s = AppSettings.default
@@ -60,7 +54,6 @@ enum Smoke {
                                   username: "test", password: "test")
         acc.initialSyncLimit = 1500
         s.accounts = [acc]
-        s.tlsIgnoreCertErrors = true // loopback SMTP test certificate
         s.llm.baseURL = "http://127.0.0.1:\(llmPort)/v1"
         s.llm.profiles = []
         s.llm.activeProfileID = nil
@@ -76,14 +69,6 @@ enum Smoke {
         s.notifications.dailyReportHour = 0
         s.notifications.dailyReportMinute = 0
         s.logging.level = "debug"
-        s.smtp.enabled = true
-        s.smtp.host = "127.0.0.1"
-        s.smtp.port = Int(smtpPort) ?? 19933
-        s.smtp.tls = "starttls"
-        s.smtp.auth = "plain"
-        s.smtp.user = "smoke"
-        s.smtp.password = "test"
-        s.smtp.fromAddress = "me@example.org"
         do {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -178,6 +163,12 @@ enum Smoke {
         let lunch = try ctx.store.message(accountID: acc, uid: 3)
         check("pre-flagged message kept its flag", lunch?.isFlagged == true)
 
+        let incomingJunk = try ctx.store.message(accountID: acc, uid: 9, mailbox: "Junk")
+        check("incoming starred Junk produces no learning",
+              try incomingJunk?.isFlagged == true &&
+              ctx.store.notes(accountID: acc, uid: 9, mailbox: "Junk").isEmpty &&
+              ctx.store.db.int("SELECT count(*) FROM examples WHERE account_id=?1 AND uid=9 AND mailbox='Junk'") { $0.bindText(acc, 1) } == 0)
+
         // 1c. v0.25.6 multi-literal FETCH: the mock serves uid 3's ENVELOPE
         //     subject as an RFC 3501 literal, so this FETCH carried TWO
         //     literals (ENVELOPE + BODY). The pre-fix parser consumed only
@@ -242,6 +233,10 @@ enum Smoke {
         _ = try ctx.tasks.enqueueDailyReport(force: true)
         await ctx.loop.runPass()
         let tgText = ((try? String(contentsOfFile: tgLogPath, encoding: .utf8)) ?? "")
+        if let invoice {
+            check("important Telegram alert includes sender, subject and reason",
+                  tgText.contains(invoice.sender) && tgText.contains(invoice.subject) && tgText.contains("Why:"))
+        }
         check("daily report delivered (telegram)", tgText.contains("daily report"))
         check("report counters reset", ctx.store.counter("new_messages") == 0)
         check("report.lastPeriod marked", (try ctx.store.meta("report.lastPeriod")) != nil)
@@ -355,12 +350,13 @@ enum Smoke {
             try ctx.store.addNote(NoteRow(accountID: "lessons", uid: uid, mailbox: "Junk", kind: "lesson", text: "Sample \(uid)"))
         }
         check("learning inspector retains all six lessons", try ctx.store.guidance(accountID: "lessons", limit: 50).count == 6)
-        check("model receives newest three lessons", try ctx.store.guidance(accountID: "lessons", limit: 3).map(\.uid) == [6, 5, 4])
+        check("inspector returns newest three lessons", try ctx.store.guidance(accountID: "lessons", limit: 3).map(\.uid) == [6, 5, 4])
         try ctx.store.addNote(NoteRow(accountID: "lessons", uid: 3, mailbox: "Junk", kind: "lesson", text: "Updated"))
         check("latest lesson supersedes earlier guidance", try ctx.store.guidance(accountID: "lessons", limit: 50).map(\.uid) == [3,6,5,4,2,1])
+        try await checkAdaptiveLearning(ctx, check)
         let russian = "Привет, мир! Ёжик"
         for (cte, data) in [("8bit", russian), ("base64", Data(russian.utf8).base64EncodedString()),
-                            ("quoted-printable", "=D0=9F=\r\n" + MIME.quotedPrintable(String(russian.dropFirst())))] {
+                            ("quoted-printable", "=D0=9F=\r\n" + russian.dropFirst().utf8.map { String(format: "=%02X", $0) }.joined())] {
             var sample = FetchedMessage(uid: 184)
             let raw = "Content-Type: multipart/related; boundary=test\r\n\r\n--test\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: \(cte)\r\n\r\n\(data)\r\n--test--\r\n"
             IMAPClient.parseMIME(Data(raw.utf8), into: &sample)
@@ -399,6 +395,10 @@ enum Smoke {
         await ctx.loop.runPass()
         let newMsg = try ctx.store.message(accountID: acc, uid: 4)
         check("delta sync picked up new message", newMsg != nil && newMsg?.agentDone == true)
+
+        check("automatic sorting of pre-starred spam saves no examples",
+              try newMsg?.mailbox == "Junk" && newMsg?.isFlagged == true &&
+              ctx.store.db.int("SELECT count(*) FROM examples WHERE account_id=?1 AND uid=4 AND mailbox='Junk'") { $0.bindText(acc, 1) } == 0)
 
         // 11. Log categories (re-read: later passes wrote more).
         let logTextAll = (try? String(contentsOf: ctx.log.logFileURL, encoding: .utf8)) ?? ""
@@ -454,46 +454,6 @@ enum Smoke {
             check("no folder deletion tool", ctx.tools.allNames.allSatisfy { !$0.contains("expunge") && !$0.contains("clear_folder") && !$0.contains("delete_all") })
         } else { check("mock folder available", false) }
 
-
-        let parsed = try MIME.recipients("\"Surname, Name\" <person@example.org>; Team <team+inbox@example.org>, other@example.org")
-        check("display names never become extra recipients", parsed == ["person@example.org", "team+inbox@example.org", "other@example.org"])
-        check("reject incomplete recipient lists", (try? MIME.recipients("a@example.org, not an address")) == nil)
-        check("reject injected recipient headers", (try? MIME.recipients("name@example.org\r\nBcc: other@example.org")) == nil)
-        let encodedMail = MIME.quotedPrintable(String(repeating: "x", count: 73) + "Я=\r\nEnd\t")
-        check("international mail preserves escaped bytes at line wraps", encodedMail.hasSuffix("=\r\n=D0=AF=3D\r\nEnd=09\r\n") && encodedMail.components(separatedBy: "\r\n").allSatisfy { $0.count <= 76 })
-        // 14. Sending sprint: SMTP submission + Sent copy via IMAP APPEND.
-        let smtpEnv = ProcessInfo.processInfo.environment
-        let smtpOutbox = smtpEnv["SMOKE_SMTP_OUTBOX"] ?? "/tmp/mea-smoke-smtp"
-        let smtpLogPath = smtpEnv["SMOKE_SMTP_LOG"] ?? "/tmp/mea-smoke-smtp.log"
-        var mail = OutgoingMail()
-        mail.accountID = acc
-        mail.to = ["reader@example.org"]
-        mail.subject = "smoke reply \(Int(Date().timeIntervalSince1970))"
-        mail.text = "Sent from the smoke suite."
-        let out1 = await ctx.sending.send(mail)
-        check("smtp: message sent", out1.ok, out1.reason)
-        let outboxFiles = (try? FileManager.default.contentsOfDirectory(atPath: smtpOutbox)) ?? []
-        let emlText = outboxFiles.compactMap { f -> String? in
-            try? String(contentsOfFile: smtpOutbox + "/" + f, encoding: .utf8)
-        }.joined(separator: "\n")
-        check("smtp: outbox has the message",
-              emlText.contains("To: reader@example.org") && emlText.contains("smoke reply"),
-              "files=\(outboxFiles.count)")
-        let smtpLogText = (try? String(contentsOfFile: smtpLogPath, encoding: .utf8)) ?? ""
-        check("smtp: AUTH PLAIN accepted", smtpLogText.contains("AUTH PLAIN"))
-        check("smtp: STARTTLS negotiated", smtpLogText.contains("STARTTLS"))
-        await ctx.loop.runPass()   // delta sync picks the APPENDed Sent copy
-        let sentCount = (try? ctx.store.count(accountID: acc, mailbox: "Sent")) ?? -1
-        check("smtp: sent copy in Sent mailbox", sentCount >= 1, "Sent=\(sentCount)")
-        // Implicit-TLS (465-style) path.
-        var s2 = ctx.settings.settings
-        s2.smtp.tls = "implicit"
-        s2.smtp.port = Int(smtpEnv["SMOKE_SMTP_TLS_PORT"] ?? "19934") ?? 19934
-        try ctx.settings.replace(s2)
-        mail.subject = "smoke implicit \(Int(Date().timeIntervalSince1970))"
-        let out2 = await ctx.sending.send(mail)
-        check("smtp: implicit TLS send ok", out2.ok, out2.reason)
-
         // Layout persistence (v0.13.0): uiLayout survives save + reload.
         var sL = ctx.settings.settings
         sL.uiLayout.columnWidth1 = 220
@@ -507,9 +467,9 @@ enum Smoke {
         check("agent cannot submit mail or request notifications",
               !ctx.tools.allNames.contains("send_mail") && !ctx.tools.allNames.contains("notify"))
 
-        // 16. OAuth2 sprint: XOAUTH2 on IMAP and SMTP, one cached token.
-        let oauthPort = smtpEnv["SMOKE_OAUTH_PORT"] ?? "19935"
-        let oauthLogPath = smtpEnv["SMOKE_OAUTH_LOG"] ?? "/tmp/mea-smoke-oauth.log"
+        // 16. Verify IMAP reconnects reuse the cached OAuth token.
+        let oauthPort = ProcessInfo.processInfo.environment["SMOKE_OAUTH_PORT"] ?? "19935"
+        let oauthLogPath = ProcessInfo.processInfo.environment["SMOKE_OAUTH_LOG"] ?? "/tmp/mea-smoke-oauth.log"
         var s3 = ctx.settings.settings
         if var a = s3.accounts.first {
             a.authMethod = "oauth2"
@@ -519,21 +479,17 @@ enum Smoke {
             a.oauth2RefreshToken = "smoke-refresh"
             s3.accounts[0] = a
         }
-        s3.smtp.auth = "oauth2"
         try ctx.settings.replace(s3)
         await ctx.sync.disconnect(accountID: acc)
         _ = try await ctx.sync.client(for: ctx.settings.settings.accounts[0])
         let imapLogText2 = (try? String(contentsOfFile: imapLogPath, encoding: .utf8)) ?? ""
         check("oauth2: IMAP AUTHENTICATE XOAUTH2 seen",
               imapLogText2.contains("AUTHENTICATE XOAUTH2 accepted"))
-        mail.subject = "oauth2 smoke \(Int(Date().timeIntervalSince1970))"
-        let out3 = await ctx.sending.send(mail)
-        check("oauth2: SMTP AUTH XOAUTH2 sent", out3.ok, out3.reason)
-        let smtpLogText2 = (try? String(contentsOfFile: smtpLogPath, encoding: .utf8)) ?? ""
-        check("oauth2: AUTH XOAUTH2 in smtp log", smtpLogText2.contains("AUTH XOAUTH2"))
+        await ctx.sync.disconnect(accountID: acc)
+        _ = try await ctx.sync.client(for: ctx.settings.settings.accounts[0])
         let oauthText = (try? String(contentsOfFile: oauthLogPath, encoding: .utf8)) ?? ""
         let tokenReqs = oauthText.split(separator: "\n").filter { $0.contains("token request") }.count
-        check("oauth2: token cached across IMAP+SMTP", tokenReqs == 1, "requests=\(tokenReqs)")
+        check("oauth2: token cached across IMAP connections", tokenReqs == 1, "requests=\(tokenReqs)")
 
         // 17. Digest variants: weekly period honours the configured weekday.
         var sW = ctx.settings.settings
@@ -554,7 +510,7 @@ enum Smoke {
 
         // 18. Provider sprint: a POP3 account syncs through the same pipeline
         // and the capability guards refuse what POP3 cannot do.
-        let popPort = smtpEnv["SMOKE_POP3_PORT"] ?? "19936"
+        let popPort = ProcessInfo.processInfo.environment["SMOKE_POP3_PORT"] ?? "19936"
         var sP = ctx.settings.settings
         var popAcc = sP.accounts[0]
         popAcc.id = "pop3acct"
@@ -586,14 +542,7 @@ enum Smoke {
         let junks = try ctx.store.messages(accountID: "pop3acct", mailbox: "Junk",
                                            includeDeleted: false, limit: 10)
         check("pop3: local Junk holds both moves", junks.count >= 2, "count=\(junks.count)")
-        let sentOk = try await ctx.sync.appendSent(accountID: "pop3acct",
-                                                   raw: "Subject: x\r\n\r\ny\r\n")
-        check("pop3: appendSent refused", !sentOk)
-        var popOutgoing = mail
-        popOutgoing.accountID = "pop3acct"
-        let popDelivery = await ctx.sending.send(popOutgoing)
-        check("SMTP acceptance survives unavailable Sent copy", popDelivery == .sentWithoutCopy && popDelivery.ok, popDelivery.reason)
-        let popLogPath = smtpEnv["SMOKE_POP3_LOG"] ?? "/tmp/mea-smoke-pop3.log"
+        let popLogPath = ProcessInfo.processInfo.environment["SMOKE_POP3_LOG"] ?? "/tmp/mea-smoke-pop3.log"
         let popLog = (try? String(contentsOfFile: popLogPath, encoding: .utf8)) ?? ""
         check("pop3: RETR seen in mock log", popLog.contains("RETR"))
 
@@ -922,17 +871,57 @@ enum Smoke {
               AgentChat.correction("do not spam #12") == nil && AgentChat.correction("spam #12 #13") == nil)
         if let item = try ctx.store.messages(accountID: acc, mailbox: "INBOX", limit: 1).first {
             let id = item.shortHex
+            let prior = try ctx.store.notes(accountID: acc, uid: item.uid, mailbox: item.mailbox).count
+            let counts = try ["important", "not_important"].map { try ctx.store.exampleCount(kind: $0, accountID: acc) }
+            for flag in [!item.isFlagged, item.isFlagged] {
+                try await ctx.starByUser(item, flagged: flag)
+            }
+            check("plain Attention star clicks leave examples and notes unchanged",
+                  try ctx.store.notes(accountID: acc, uid: item.uid, mailbox: item.mailbox).count == prior &&
+                  ["important", "not_important"].map { try ctx.store.exampleCount(kind: $0, accountID: acc) } == counts)
+            for flag in [!item.isFlagged, item.isFlagged] {
+                try await ctx.starByUser(item, flagged: flag, learn: true)
+                let feedback = try ctx.store.guidance(accountID: acc, limit: 50).filter {
+                    $0.kind == "attention" && $0.uid == item.uid && $0.mailbox == item.mailbox
+                }
+                check("Attention star learn \(flag) replaces opposite feedback",
+                      try ctx.store.hasExample(kind: flag ? "important" : "not_important", accountID: acc, uid: item.uid, mailbox: item.mailbox) &&
+                      !ctx.store.hasExample(kind: flag ? "not_important" : "important", accountID: acc, uid: item.uid, mailbox: item.mailbox) &&
+                      feedback.count == 1 && feedback[0].text.hasPrefix(flag ? "Needs attention" : "No attention needed"))
+            }
             for flag in [!item.isFlagged, item.isFlagged] {
                 _ = await ctx.chat.submit("mark #\(id) as \(flag ? "important" : "not important")", in: ctx)
                 check("chat star \(flag)", try ctx.store.message(shortHex: id)?.isFlagged == flag)
             }
+            if !item.isFlagged { try await ctx.starByUser(item, flagged: true, learn: true) }
+            try await ctx.moveByUser(item, to: "Junk", learn: false, shouldWake: { false })
+            if let once = try ctx.store.message(shortHex: id) {
+                check("one-time starred spam move preserves attention feedback",
+                      try once.isFlagged && ctx.store.hasExample(kind: "important", accountID: acc, uid: once.uid, mailbox: "Junk") &&
+                      !ctx.store.hasExample(kind: "not_important", accountID: acc, uid: once.uid, mailbox: "Junk"))
+                try await ctx.moveByUser(once, to: "INBOX", learn: false, shouldWake: { false })
+            }
             for (action, folder) in [("/spam", "Junk"), ("/unspam", "INBOX")] {
                 let reply = await ctx.chat.submit("\(action) \(id)", in: ctx)
                 check("chat \(action) preserves short ID", try ctx.store.message(shortHex: id)?.mailbox == folder, reply)
+                if folder == "Junk", let moved = try ctx.store.message(shortHex: id) {
+                    let feedback = try ctx.store.guidance(accountID: acc, limit: 50).filter {
+                        $0.uid == moved.uid && $0.mailbox == folder && $0.kind == "attention"
+                    }
+                    check("starred spam correction teaches spam and no attention",
+                          try moved.isFlagged && ctx.store.hasExample(kind: "spam", accountID: acc, uid: moved.uid, mailbox: folder) &&
+                          ctx.store.hasExample(kind: "not_important", accountID: acc, uid: moved.uid, mailbox: folder) &&
+                          !ctx.store.hasExample(kind: "important", accountID: acc, uid: moved.uid, mailbox: folder) &&
+                          feedback.count == 1 && feedback[0].text.hasPrefix("No attention needed"))
+                }
                 for _ in 0..<200 {
                     try await Task.sleep(nanoseconds: 50_000_000)
                     if !ctx.loop.isRunning { break }
                 }
+            }
+            if let rescued = try ctx.store.message(shortHex: id) {
+                let history = try ctx.store.notes(accountID: acc, uid: rescued.uid, mailbox: rescued.mailbox)
+                check("return from spam saves a legitimate lesson", history.contains { $0.kind == "lesson" && $0.text.hasPrefix("legitimate:") })
             }
             if let current = try ctx.store.message(shortHex: id) {
                 try ctx.store.setAgentDone(accountID: acc, uid: current.uid, done: false, by: "user", mailbox: current.mailbox)
@@ -966,6 +955,115 @@ enum Smoke {
             } else { check("briefing fixture found", false) }
         }
         return finish(checks, outPath)
+    }
+
+    private static func checkAdaptiveLearning(_ ctx: AppContext, _ check: (String, Bool, String) -> Void) async throws {
+        let account = "pattern-test"
+        var message = MailMessage(accountID: account, uid: 1, mailbox: "INBOX", subject: "Project review 2026", sender: "alice@example.org")
+        try ctx.learning.addExample(kind: "important", from: message, source: "user-flag")
+        let first = try ctx.learning.model(for: account)
+        check("one correction applies to a matching sender and subject", first.patterns(.stars, matching: message, limit: 1).count == 1, "")
+        message.sender = "bob@example.org"
+        message.uid = 2
+        check("one correction does not generalize to a domain", first.patterns(.stars, matching: message, limit: 2).isEmpty, "")
+        try ctx.learning.addExample(kind: "important", from: message, source: "user-flag")
+        message.sender = "other@example.org"
+        let second = try ctx.learning.model(for: account)
+        check("repeated phrases generalize across senders", second.patterns(.stars, matching: message, limit: 1).first?.contains("project review") == true, "")
+        check("learning is independent by account and agent", try ctx.learning.model(for: "different").patterns(.stars, matching: message, limit: 5).isEmpty && second.patterns(.spam, matching: message, limit: 2).isEmpty, "")
+        let decision = try await ctx.loop.classify(message)
+        check("classification receives matching evidence", decision.evidence.contains("project review"), decision.evidence)
+        try ctx.settings.update { $0.prompts.learnStars = false }
+        let paused = try await ctx.loop.classify(message)
+        check("Stars personalization can be paused", paused.evidence.isEmpty, paused.evidence)
+        try ctx.settings.update { $0.prompts.learnStars = true }
+        message.uid = 3
+        try ctx.learning.addExample(kind: "not_important", from: message, source: "user-flag")
+        let revised = try ctx.learning.model(for: account)
+        check("specific correction applies immediately", revised.patterns(.stars, matching: message, limit: 1).first?.hasPrefix("No attention needed") == true, "")
+        message.sender = "unseen@example.org"
+        check("contradictory corrections suppress a pattern", try ctx.learning.model(for: account).patterns(.stars, matching: message, limit: 5).isEmpty, "")
+        let samples = (1...1000).map { n in
+            ExampleRow(id: Int64(n), kind: n <= 985 ? "spam" : "not_spam", uid: n, sender: message.sender, subject: message.subject, source: "user-move")
+        }
+        let model = AdaptiveLearning(samples: samples)
+        let patterns = model.patterns(.spam, matching: message, limit: 2)
+        check("recent opposite feedback reverses an older majority with bounded evidence", patterns.count == 2 && patterns.allSatisfy { $0.hasPrefix("Legitimate") }, "")
+        check("zero patterns pauses personalization", model.patterns(.spam, matching: message, limit: 0).isEmpty, "")
+        let automatic = AdaptiveLearning(samples: [ExampleRow(kind: "spam", sender: message.sender, subject: message.subject, source: "agent")])
+        check("automatic predictions never reinforce themselves", automatic.patterns(.spam, matching: message, limit: 3).isEmpty, "")
+        let sender = "activity@forum.example"
+        let reply = MailMessage(accountID: account, uid: 2001, mailbox: "INBOX", subject: "Ada replied to your post", sender: sender)
+        try ctx.learning.addExample(kind: "not_spam", from: reply, source: "user-unmove")
+        var probe = reply
+        probe.subject = "Lin commented on your thread"
+        let single = try ctx.loop.classificationPrompt(probe)
+        check("one rescue supplies context without a blanket sender verdict", single.comparison.isEmpty &&
+              single.evidence.contains(reply.subject) && !single.evidence.contains("Legitimate · sender "), "")
+        for uid in 2002...2011 {
+            var bulk = reply
+            bulk.uid = uid
+            bulk.subject = "Explore popular posts this week"
+            try ctx.learning.addExample(kind: "spam", from: bulk, source: "user-move")
+        }
+        let mixed = try ctx.learning.model(for: account)
+        let pair = mixed.evidence(.spam, matching: probe, limit: 1)
+        check("one slot preserves minority feedback alongside the majority", pair.lines.count == 1 &&
+              pair.comparison?.contains(reply.subject) == true && pair.comparison?.contains("Explore popular") == true, "")
+        let reviewed = try await ctx.loop.classify(probe)
+        check("mixed sender triggers purpose comparison", reviewed.evidence.contains("Purpose comparison"), "")
+        check("no spam comparison leaks to Stars", try ctx.loop.classificationPrompt(probe, only: .stars).comparison.isEmpty, "")
+        probe.sender = "other@forum.example"
+        check("sender comparison stays scoped to the address", mixed.evidence(.spam, matching: probe, limit: 2).comparison == nil, "")
+        probe.sender = sender
+        try ctx.learning.setRule(.init(disabled: true), account: account, axis: .spam, key: "sender " + sender)
+        check("disabling a sender suppresses the comparison", try ctx.loop.classificationPrompt(probe).comparison.isEmpty, "")
+        try checkCompaction(check)
+    }
+
+    private static func checkCompaction(_ check: (String, Bool, String) -> Void) throws {
+        let legacy = try JSONDecoder().decode(PromptSettings.self, from: Data("{}".utf8))
+        check("old profiles gain nightly compaction", legacy.compactDaily && legacy.compactHour == 3, "")
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let midnight = Date(timeIntervalSince1970: 86400)
+        func due(_ last: Double, _ now: Double) -> Bool {
+            LearningStore.due(last: midnight.addingTimeInterval(last * 3600), now: midnight.addingTimeInterval(now * 3600), hour: 3, calendar: cal, completed: last != 0)
+        }
+        check("nightly scheduling and catch-up", !due(0, 2.9) && due(0, 3) && due(-20, 7) && !due(3, 10) && due(-48, 1) && !due(1, 4) && !due(1, 26) && due(1, 27), "")
+        var rows = ["annual", "monthly", "quarterly"].enumerated().map { n, word in
+            ExampleRow(id: Int64(n + 1), kind: "important", uid: n, sender: "team\(n)@example.org",
+                       subject: "Project \(word) review", source: "user-flag")
+        }
+        for n in 4...520 {
+            rows.append(ExampleRow(id: Int64(n), kind: "important", uid: n, sender: "unrelated@example.org",
+                                   subject: "Today agenda", source: "user-flag"))
+        }
+        let date = Date()
+        let plan = try AdaptiveLearning.compact(rows, rules: [:], date: date)
+        let probe = MailMessage(accountID: "test", uid: 700, subject: "Project budget review", sender: "new@example.org")
+        let rebuilt = AdaptiveLearning(samples: rows, plan: plan)
+        check("full compaction uses older feedback and merges subject variants",
+              plan.examples == 520 && plan.merged > 0 && plan.count <= 128 &&
+              rebuilt.patterns(.stars, matching: probe, limit: 3).first?.contains("project … review") == true, "")
+        check("no cross-agent inference from Stars", rebuilt.patterns(.spam, matching: probe, limit: 3).isEmpty, "")
+        let second = try AdaptiveLearning.compact(rows, rules: [:], date: date)
+        check("repeating compaction is deterministic", plan.keys == second.keys && plan.merged == second.merged, "")
+        rows.append(ExampleRow(id: 521, kind: "not_important", uid: 521, sender: "other@example.org",
+                               subject: "Project cost review", source: "user-flag"))
+        let changed = AdaptiveLearning(samples: rows, plan: plan)
+        check("new conflicting evidence suspends a broad pattern immediately", changed.patterns(.stars, matching: probe, limit: 3).isEmpty, "")
+        let protected = ["Stars": ["sender unrelated@example.org": AdaptiveLearning.Rule(correction: false),
+                                   "subject “today agenda”": AdaptiveLearning.Rule(disabled: true)]]
+        let next = try AdaptiveLearning.compact(rows, rules: protected, date: date)
+        let revised = AdaptiveLearning(samples: rows, rules: protected, plan: next)
+        check("mixed evidence is still inspectable after compaction",
+              revised.conflicts(.stars, history: rows).contains { $0.general && $0.archived && !$0.eligible }, "")
+        let overrides = revised.inspect(.stars)
+        check("manual overrides and disabled patterns survive compaction",
+              overrides.contains { $0.status == "Disabled" } && overrides.contains { $0.status == "Corrected" && !$0.positive } &&
+              revised.patterns(.stars, matching: probe, limit: 3).isEmpty, "")
+
     }
 
     private static func finish(_ checks: [(name: String, ok: Bool, detail: String)],
@@ -1017,13 +1115,13 @@ enum Smoke {
                            subjectLiteral: true),
         ]
         if v2 {
-            inbox.append(fixtureMessage(4, [], ["Flash Deals", "flash@deals.example"], ["me@home.example"],
+            inbox.append(fixtureMessage(4, ["\\Flagged"], ["Flash Deals", "flash@deals.example"], ["me@home.example"],
                                         "Flash sale ends tonight",
                                         "Last chance: 50% off everything before midnight.",
                                         date: "Wed, 09 Dec 2026 18:00:00 +0300"))
         }
         let junk: [[String: Any]] = [
-            fixtureMessage(9, ["\\Seen"], ["Casino", "win@casino.example"], ["me@home.example"],
+            fixtureMessage(9, ["\\Seen", "\\Flagged"], ["Casino", "win@casino.example"], ["me@home.example"],
                            "You are our lucky winner",
                            "Claim your prize now! Limited offer.",
                            date: "Sun, 06 Dec 2026 12:00:00 +0300"),

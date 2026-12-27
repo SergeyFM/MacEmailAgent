@@ -9,7 +9,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
     private var window: NSWindow!
     private var statusItem: NSStatusItem!
     private var mainVC: MainViewController?
-    private var composeWC: ComposeWindowController?
     private var frameSaveTimer: Timer?
     /// Closures behind status-menu items, indexed by the item's tag.
     private var menuActions: [() -> Void] = []
@@ -100,7 +99,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
                 self?.mainVC?.harnessRunSpinHold(s)
             }
         }
-        // Same trick for the chat / log panels and the compose window, so the
+        // Same trick for the chat / log panels, so the
         // screenshot harness can capture them without synthetic clicks.
         if ProcessInfo.processInfo.environment["MEA_CHAT"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
@@ -112,16 +111,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
                 self?.mainVC?.toggleLogPanelFromMenu()
             }
         }
-        if ProcessInfo.processInfo.environment["MEA_COMPOSE"] == "1" {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-                self?.showCompose()
-            }
-        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        if let compose = composeWC, let window = compose.window, window.isVisible,
-           !compose.windowShouldClose(window) { return .terminateCancel }
         if mainVC?.canQuitWithSettings() == false { return .terminateCancel }
         return .terminateNow
     }
@@ -317,18 +309,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         }
     }
 
-    private func showCompose() {
-        guard let ctx else { return }
-        if composeWC?.window?.isVisible != true {
-            let selected = mainVC?.selectedAccountID ?? ""
-            let account = selected.isEmpty ? ctx.settings.settings.accounts.first?.id ?? "" : selected
-            composeWC = ComposeWindowController(ctx: ctx, accountID: account)
-        }
-        ctx.log.append(category: "mail", message: "compose window opened")
-        composeWC?.showWindow(nil)
-        composeWC?.window?.makeKeyAndOrderFront(nil)
-    }
-
     private func showChat() {
         showInboxWindow()
         mainVC?.toggleChatPanelFromMenu()
@@ -420,7 +400,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         let mailMenu = NSMenu(title: "Mail")
         mailItem.submenu = mailMenu
         addMenu(mailMenu, "Sync", "r", [.shift, .command]) { self.mainVC?.harnessReceiveNow() }
-        addMenu(mailMenu, "New Message…", "n", .command) { self.showCompose() }
         addMenu(mailMenu, "Empty Trash…", "\u{7F}", .command) { self.emptyTrash() }
         let agentMenu = NSMenu(title: "Agent")
         agentItem.submenu = agentMenu
