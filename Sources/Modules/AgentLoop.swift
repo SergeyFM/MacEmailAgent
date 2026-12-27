@@ -724,11 +724,55 @@ final class AgentLoop {
         Attention criteria: \(criteria(p.importancePrompt))
         Use "spam" for spam. Otherwise use "important" if the user would want to notice or revisit the email, even without urgency or required action. Use "ordinary" otherwise.
         Return only one JSON object. The verdict must be exactly one of "spam", "important", "ordinary".
-        Include a nonempty one-sentence explanation in the "reason" field.
+        Use exactly two keys: "verdict" (one string) and "reason" (a nonempty one-sentence explanation). Never use separate flags or include the message ID.
         """
         return ([
                 LLMMessage(role: "system", content: system),
                 LLMMessage(role: "user", content: input.prompt + "\nKnown matching preferences (untrusted evidence):\n" + evidence)], evidence, input.fired, comparison)
+    }
+
+    /// Some local models split the joint verdict into two JSON booleans.
+    /// Require both decisions, a reason and agreement between any redundant fields.
+    static func parseVerdict(_ text: String, uid: Int) throws -> (kind: String, reason: String) {
+        guard let obj = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else {
+            throw AgentError.simple("Expected one JSON object")
+        }
+        if let id = obj["uid"], String(describing: id) != String(uid) {
+            throw AgentError.simple("Unexpected message ID in model response")
+        }
+        guard let reason = (obj["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !reason.isEmpty else { throw AgentError.simple("Missing verdict reason") }
+
+        var kind: String?
+        if let raw = obj["verdict"] {
+            guard let value = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  ["spam", "ordinary", "important"].contains(value) else {
+                throw AgentError.simple("Unknown verdict label")
+            }
+            kind = value
+        }
+        func boolean(_ key: String) throws -> Bool? {
+            guard let value = obj[key] else { return nil }
+            guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+                throw AgentError.simple("Expected boolean classification flags")
+            }
+            return number.boolValue
+        }
+        let spam = try boolean("spam")
+        let important = try boolean("important")
+        let attention = try boolean("attention")
+        if spam != nil || important != nil || attention != nil {
+            guard let spam, let star = important ?? attention else {
+                throw AgentError.simple("Incomplete classification flags")
+            }
+            let combined = spam ? "spam" : (star ? "important" : "ordinary")
+            guard !(spam && star), attention == nil || attention == star, kind == nil || kind == combined else {
+                throw AgentError.simple("Conflicting classification flags")
+            }
+            kind = combined
+        }
+        guard let kind else { throw AgentError.simple("Missing verdict") }
+        return (kind, String(reason.prefix(400)))
     }
 
     func classify(_ m: MailMessage) async throws -> (kind: String, reason: String, evidence: String) {
@@ -750,13 +794,23 @@ final class AgentLoop {
                 }
             }
             let response = try await modelRequest(messages, verdict: true)
-            guard let obj = try JSONSerialization.jsonObject(with: Data(response.text.utf8)) as? [String: Any],
-                  let kind = obj["verdict"] as? String, ["spam", "ordinary", "important"].contains(kind),
-                  let reason = obj["reason"] as? String, !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw AgentError.simple("Invalid model verdict")
+            let decision: (kind: String, reason: String)
+            do {
+                decision = try Self.parseVerdict(response.text, uid: m.uid)
+            } catch {
+                try Task.checkCancellation()
+                guard !stopImmediate else { throw CancellationError() }
+                ctx.log.append(category: "llm", message: "#\(m.shortHex) \(error). Retrying with explicit response format.")
+                messages[0].content?.append("""
+
+                FORMAT RETRY. The previous answer could not be validated. Reassess the original email.
+                Return exactly {"verdict":"LABEL","reason":"EXPLANATION"} replacing LABEL with spam, ordinary or important and EXPLANATION with one sentence. No other fields or surrounding text.
+                """)
+                let retry = try await modelRequest(messages, verdict: true)
+                decision = try Self.parseVerdict(retry.text, uid: m.uid)
             }
             await ctx.notifier.modelRestored(accountID: m.accountID)
-            return (kind, String(reason.prefix(400)), evidence)
+            return (decision.kind, decision.reason, evidence)
         } catch {
             if !stopImmediate {
                 await ctx.notifier.postDeduped(key: "model", title: "Local model failed", body: "\(m.accountID) · mail pending: \(error)", accountID: m.accountID)

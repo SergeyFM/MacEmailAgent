@@ -31,6 +31,48 @@ struct MailMessage: Equatable {
     var shortID: Int = 0
     var rawSource: String = ""       // RFC 5322 blob, for the source view
 
+    // Older envelope parsing could shift the encoded Subject into From.
+    // Require corroboration from the outer headers before changing any field.
+    @discardableResult
+    mutating func repairShiftedHeaders() -> Bool {
+        let shifted = sender.hasPrefix("=?") && (subject == "NIL" || subject.isEmpty)
+        guard !rawSource.isEmpty else { return false }
+        let prefix = rawSource.prefix(65536)
+        guard let boundary = prefix.range(of: "\r\n\r\n") ?? prefix.range(of: "\n\n") else { return false }
+        let block = prefix[..<boundary.lowerBound].replacingOccurrences(of: "\r\n", with: "\n")
+        let fields = IMAPClient.parseHeaders(block)
+        func unique(_ key: String) -> String? {
+            let values = fields.filter { $0.0 == key }
+            return values.count == 1 ? values[0].1 : nil
+        }
+        var changed = false
+        // The raw To header is authoritative. A previous envelope parser
+        // sometimes used the Sender list and omitted additional recipients.
+        if let recipients = unique("to"), !recipients.isEmpty {
+            let decoded = IMAPClient.decodeWords(recipients)
+            if !decoded.isEmpty, !decoded.contains("�"), decoded != to {
+                to = decoded
+                changed = true
+            }
+        }
+        // Never overwrite an unrelated ID with a different message's ID.
+        if messageID.isEmpty || messageID == "NIL" || unique("in-reply-to") == messageID,
+           let own = unique("message-id"), own != messageID, own.hasPrefix("<"), own.hasSuffix(">") {
+            messageID = own
+            changed = true
+        }
+        guard shifted else { return changed }
+        guard let encoded = unique("subject"), encoded == sender, let from = unique("from") else { return changed }
+        let decoded = IMAPClient.decodeWords(encoded)
+        let (name, address) = splitAddress(from)
+        guard !decoded.isEmpty, decoded != encoded,
+              address.range(of: #"^[^\s<>,;@]+@[^\s<>,;@]+$"#, options: .regularExpression) != nil else { return changed }
+        subject = decoded
+        sender = address
+        senderName = IMAPClient.decodeWords(name)
+        return true
+    }
+
     var shortHex: String { String(shortID, radix: 16, uppercase: true) }
 
     var flagSet: Set<String> { Set(flags) }
@@ -232,6 +274,7 @@ final class MailStore {
         try db.exec(Self.schemaSQL)
         try migrate()
         try repairCachedUTF8()
+        try repairCachedHeaders()
         try db.exec("UPDATE tasks SET state='queued' WHERE state='running'")
     }
 
@@ -370,6 +413,35 @@ final class MailStore {
         // rebuild it on every launch (cheap, idempotent).
         try db.run("DROP INDEX IF EXISTS idx_tasks_active") { _ in }
         try db.exec(Self.schemaSQL)
+    }
+
+    func repairCachedHeaders() throws {
+        guard try meta("migration.envelopeIDs.v2") != "1" else { return }
+        let rows = try db.stmt("""
+            SELECT short_id,subject,sender,sender_name,"to",message_id,substr(raw_source,1,65536)
+            FROM messages WHERE raw_source != ''
+            """)
+        var fixes: [MailMessage] = []
+        while rows.step() {
+            var item = MailMessage(accountID: "", uid: 0, subject: rows.text(1) ?? "",
+                                   sender: rows.text(2) ?? "", senderName: rows.text(3) ?? "",
+                                   to: rows.text(4) ?? "", messageID: rows.text(5) ?? "",
+                                   shortID: Int(rows.int64(0)), rawSource: rows.text(6) ?? "")
+            if item.repairShiftedHeaders() {
+                item.rawSource = ""
+                fixes.append(item)
+            }
+        }
+        for item in fixes {
+            try db.run("""
+                UPDATE messages SET subject=?1,sender=?2,sender_name=?3,"to"=?4,message_id=?5
+                WHERE short_id=?6
+                """) {
+                $0.bindText(item.subject, 1).bindText(item.sender, 2).bindText(item.senderName, 3)
+                  .bindText(item.to, 4).bindText(item.messageID, 5).bindInt(item.shortID, 6)
+            }
+        }
+        try setMeta("migration.envelopeIDs.v2", "1")
     }
 
     /// Repair only reversible double-encoding confirmed by the original MIME
@@ -560,7 +632,9 @@ final class MailStore {
     """
 
     // MARK: Messages (upsert only — no delete API, never-delete by structure)
-    func upsertMessage(_ m: MailMessage) throws {
+    func upsertMessage(_ message: MailMessage) throws {
+        var m = message
+        m.repairShiftedHeaders()
         let now = Self.now
         // Allocate inside the INSERT so concurrent writers cannot reserve the same ID.
         let sql = """

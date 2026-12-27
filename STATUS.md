@@ -1,6 +1,12 @@
-# MacEmailAgent 0.35.0
+# MacEmailAgent 0.35.4
 
 Developer · GPT-6 using OpenAI Codex desktop
+
+This maintenance release fixes IMAP field mapping, folded IDs, split UTF-8 words and alternate local model verdicts. A startup migration repairs supported discrepancies using cached source. A separate read-only comparison against live IMAP headers verified the parser during development. The release does not perform that full server audit on startup.
+
+240 smoke checks and 102 AppKit checks passed. The Apple silicon app is ad-hoc signed and has not been notarized.
+
+## 0.35.0
 
 Spam reviews compare message purposes within one account and sender address. Distinct opposing examples trigger an additional local comparison before the shared verdict. Mixed senders receive priority during compaction.
 

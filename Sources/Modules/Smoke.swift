@@ -354,6 +354,7 @@ enum Smoke {
         try ctx.store.addNote(NoteRow(accountID: "lessons", uid: 3, mailbox: "Junk", kind: "lesson", text: "Updated"))
         check("latest lesson supersedes earlier guidance", try ctx.store.guidance(accountID: "lessons", limit: 50).map(\.uid) == [3,6,5,4,2,1])
         try await checkAdaptiveLearning(ctx, check)
+        try await checkVerdictFormats(ctx, check)
         let russian = "Привет, мир! Ёжик"
         for (cte, data) in [("8bit", russian), ("base64", Data(russian.utf8).base64EncodedString()),
                             ("quoted-printable", "=D0=9F=\r\n" + russian.dropFirst().utf8.map { String(format: "=%02X", $0) }.joined())] {
@@ -373,6 +374,52 @@ enum Smoke {
         try ctx.store.repairCachedUTF8()
         check("restore verified Russian cache", try ctx.store.message(accountID: "repair", uid: 1, mailbox: "INBOX")?.bodyHTML == russian)
         check("preserve unverified text", try ctx.store.message(accountID: "repair", uid: 2, mailbox: "INBOX")?.bodyHTML == garbled)
+        let encodedTitle = "=?utf-8?B?0JLRgdGC0YDQtdGH0LA=?="
+        let headerSource = "Subject: \(encodedTitle)\r\nFrom: Ada\r\n <ada@example.org>\r\nTo: me@example.org\r\nMessage-ID: <test@example.org>\r\n\r\nFrom: unrelated@example.org"
+        var shifted = MailMessage(accountID: "repair", uid: 3, mailbox: "INBOX", subject: "NIL", sender: encodedTitle, messageID: "NIL", agentDone: true, rawSource: headerSource)
+        try ctx.store.upsertMessage(shifted)
+        let repaired = try ctx.store.message(accountID: "repair", uid: 3, mailbox: "INBOX")!
+        check("shifted envelope recovers sender and decoded subject", repaired.senderName == "Ada" && repaired.sender == "ada@example.org" && repaired.subject == "Встреча")
+        check("restore recipients and ID without touching source", repaired.to == "me@example.org" && repaired.messageID == "<test@example.org>" && repaired.rawSource == headerSource)
+        try ctx.store.db.run("UPDATE messages SET sender=?1,subject='NIL',sender_name='',message_id='NIL' WHERE short_id=?2") {
+            $0.bindText(encodedTitle, 1).bindInt(repaired.shortID, 2)
+        }
+        try ctx.store.setMeta("migration.envelopeIDs.v2", "0")
+        try ctx.store.repairCachedHeaders()
+        try ctx.store.repairCachedHeaders()
+        check("cached header repair preserves message identity and state", try ctx.store.message(shortHex: repaired.shortHex) == repaired)
+        shifted.rawSource = headerSource.replacingOccurrences(of: "Subject:", with: "Other:")
+        shifted.repairShiftedHeaders()
+        check("no sender repair without matching original subject", shifted.sender == encodedTitle)
+        shifted.rawSource = "From: fake@example.org\n" + headerSource
+        shifted.repairShiftedHeaders()
+        check("ambiguous From is left alone", shifted.sender == encodedTitle)
+        var wrongTo = MailMessage(accountID: "repair", uid: 5, to: "sender@example.org",
+                                  rawSource: "To: me@example.org,\r\n other@example.org\r\nMessage-ID: <own@example.org>\r\n\r\nTo: fake@example.org")
+        check("restore original recipients and missing message ID", wrongTo.repairShiftedHeaders() && wrongTo.to == "me@example.org, other@example.org" && wrongTo.messageID == "<own@example.org>")
+        check("recipient repair is idempotent", !wrongTo.repairShiftedHeaders())
+        let parser = IMAPClient(host: "localhost", port: 0, useTLS: false)
+        let envelope = #"* 3 FETCH (UID 89 ENVELOPE (NIL NIL NIL NIL NIL (("Recipient" NIL "to" "example.org")) NIL NIL "<parent@example.org>" "<own@example.org>"))"#
+        let parsed = await parser.parseFetch(prefix: envelope, literals: [])
+        check("NIL fields cannot shift recipient or reply into sender or subject", parsed?.fromAddress == "" && parsed?.subject == "" && parsed?.toAddress == "Recipient <to@example.org>" && parsed?.date == "")
+        check("message ID and UID use their own slots", parsed?.uid == 89 && parsed?.messageID == "<own@example.org>")
+        let padded = await parser.parseFetch(prefix: envelope.replacingOccurrences(of: "<own@example.org>", with: " <own@example.org> "), literals: [])
+        check("normalize folded envelope ID whitespace", padded?.messageID == "<own@example.org>")
+        let missingUID = await parser.parseFetch(prefix: envelope.replacingOccurrences(of: "UID 89 ", with: ""), literals: [])
+        check("sequence numbers cannot substitute for UID", missingUID == nil)
+        let badShape = await parser.parseFetch(prefix: envelope.replacingOccurrences(of: "NIL NIL NIL NIL NIL", with: "NIL NIL NIL NIL"), literals: [])
+        check("incomplete envelope rejected before caching", badShape == nil)
+        check("UTF-8 scalar split between B words", IMAPClient.decodeWords("=?utf-8?B?0A==?= =?UTF-8?B?sA==?=") == "а")
+        check("UTF-8 scalar split between Q words", IMAPClient.decodeWords("=?UTF-8?Q?=D0?= =?utf-8?Q?=B0?=") == "а")
+        let literalTitle = await parser.parseFetch(prefix: envelope.replacingOccurrences(of: "NIL NIL NIL NIL NIL", with: #"NIL "Plan {42}" NIL NIL NIL"#), literals: [])
+        check("quoted braces are not literal markers", literalTitle?.subject == "Plan {42}")
+        var reply = MailMessage(accountID: "repair", uid: 4, mailbox: "INBOX", messageID: "<parent@example.org>", rawSource: "In-Reply-To: <parent@example.org>\r\nMessage-ID: <own@example.org>\r\n\r\nBody")
+        check("restore verified parent ID mixup", reply.repairShiftedHeaders() && reply.messageID == "<own@example.org>")
+        reply.messageID = "<parent@example.org>"
+        reply.rawSource = reply.rawSource.replacingOccurrences(of: "Message-ID: ", with: "Message-ID:\r\n\t")
+        check("folded ID starts on its continuation line", reply.repairShiftedHeaders() && reply.messageID == "<own@example.org>")
+        reply.messageID = "<unrelated@example.org>"
+        check("preserve unrelated message identity", !reply.repairShiftedHeaders())
         // 9. Stop semantics.
         ctx.loop.setAutoRun(true)
         ctx.loop.requestStop(immediate: true)
@@ -955,6 +1002,30 @@ enum Smoke {
             } else { check("briefing fixture found", false) }
         }
         return finish(checks, outPath)
+    }
+
+    private static func checkVerdictFormats(_ ctx: AppContext, _ check: (String, Bool, String) -> Void) async throws {
+        func parse(_ json: String) -> String? { try? AgentLoop.parseVerdict(json, uid: 42).kind }
+        check("important flag maps to attention", parse(#"{"spam":false,"important":true,"reason":"Reply"}"#) == "important", "")
+        check("attention flag maps to ordinary", parse(#"{"uid":42,"spam":false,"attention":false,"reason":"Update"}"#) == "ordinary", "")
+        check("paired spam flags", parse(#"{"spam":true,"important":false,"reason":"Bulk"}"#) == "spam", "")
+        check("capitalized verdict label", parse(#"{"verdict":" Ordinary ","reason":"Update"}"#) == "ordinary", "")
+        let invalid = [
+            #"{"spam":true,"reason":"Incomplete"}"#,
+            #"{"spam":1,"attention":0,"reason":"Numeric"}"#,
+            #"{"spam":true,"attention":true,"reason":"Conflict"}"#,
+            #"{"spam":false,"important":false,"attention":true,"reason":"Conflict"}"#,
+            #"{"verdict":"spam","spam":false,"attention":false,"reason":"Conflict"}"#,
+            #"{"uid":45,"spam":true,"attention":false,"reason":"Other message"}"#,
+            #"{"spam":true,"attention":false,"reason":" "}"#,
+            #"{"verdict":"spam","reason":"Bulk"} {"verdict":"ordinary","reason":"Update"}"#
+        ]
+        check("invalid or ambiguous answers never authorize action", invalid.allSatisfy { parse($0) == nil }, "")
+        if ctx.settings.settings.llm.activeModel == "mock-model" {
+            let item = MailMessage(accountID: "format-test", uid: 42, subject: "Verdict retry fixture")
+            let decision = try await ctx.loop.classify(item)
+            check("bad output retries with a changed format request", decision.reason == "Recovered format", "")
+        }
     }
 
     private static func checkAdaptiveLearning(_ ctx: AppContext, _ check: (String, Bool, String) -> Void) async throws {

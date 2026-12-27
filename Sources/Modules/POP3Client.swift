@@ -373,7 +373,7 @@ private func boundaryParam(_ ctype: String) -> String? {
     return nil
 }
 
-private func splitAddress(_ field: String) -> (String, String) {
+func splitAddress(_ field: String) -> (String, String) {
     let f = field.trimmingCharacters(in: .whitespaces)
     if let lt = f.firstIndex(of: "<") {
         let name = String(f[f.startIndex..<lt]).trimmingCharacters(in: CharacterSet(charactersIn: "\" "))

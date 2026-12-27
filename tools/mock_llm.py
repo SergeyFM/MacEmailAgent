@@ -65,6 +65,9 @@ def decide(body):
     m = re.search(r"uid (\d+)", user)
     low = user.lower().split("known ")[0]
     if "The verdict must be exactly one of" in sys_text:
+        if "Subject: Verdict retry fixture" in user:
+            result = {"verdict": "ordinary", "reason": "Recovered format"} if "FORMAT RETRY" in sys_text else {"spam": False}
+            return {"mode": "classify", "content": json.dumps(result), "tool_calls": []}
         def matches(keys):
             return any(re.search(r"\b" + re.escape(k) + r"\b", low) for k in keys)
         verdict = "spam" if matches(SPAM_KEYS) else "important" if matches(IMP_KEYS) else "ordinary"

@@ -514,14 +514,17 @@ actor SyncEngine {
         try Task.checkCancellation()
         guard let f = fetched.first(where: { $0.uid == m.uid && !IMAPClient.isLiteralMarker($0.raw)
             && (!$0.raw.isEmpty || !$0.bodyText.isEmpty || !$0.bodyHTML.isEmpty) }),
-              !f.flags.contains(where: { $0.lowercased() == "\\deleted" }),
-              m.messageID.isEmpty || f.messageID.isEmpty || m.messageID == f.messageID else {
+              !f.flags.contains(where: { $0.lowercased() == "\\deleted" }) else {
             throw AgentLoop.AgentError.simple("Could not verify the downloaded message. Sync and retry.")
         }
         var fresh = m
         if !f.bodyText.isEmpty { fresh.bodyText = f.bodyText }
         if !f.bodyHTML.isEmpty { fresh.bodyHTML = f.bodyHTML }
         if !f.raw.isEmpty { fresh.rawSource = f.raw }
+        fresh.repairShiftedHeaders()
+        guard m.messageID.isEmpty || f.messageID.isEmpty || m.messageID == f.messageID || fresh.messageID == f.messageID else {
+            throw AgentLoop.AgentError.simple("Could not verify the downloaded message. Sync and retry.")
+        }
         if !f.attachments.isEmpty {
             fresh.hasAttachments = true
             fresh.attachmentsJSON = encodeAttachments(f.attachments)

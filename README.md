@@ -10,7 +10,7 @@ You can also **ask the agent about your email**. Try “What are my new emails a
 
 ## How smart are the agents?
 
-Version 0.35.0 uses one local language model for three jobs. Your corrections change which examples and patterns the app supplies for a decision. The model weights stay unchanged, and the instructions you write stay yours.
+Version 0.35.4 uses one local language model for three jobs. Your corrections change which examples and patterns the app supplies for a decision. The model weights stay unchanged, and the instructions you write stay yours.
 
 | Agent | What it can learn or do | Where to check it |
 | --- | --- | --- |
@@ -23,6 +23,14 @@ Version 0.35.0 uses one local language model for three jobs. Your corrections ch
 **What that result means.** The test shows that a rare exception can survive compaction. Four synthetic messages cannot predict accuracy on your mailbox. The comparison uses the same account and sender address, so a service that rotates addresses may need more examples. Vague subjects, similar templates and misleading messages can still cause mistakes. Summaries can omit details. Open the original message before acting on an important claim.
 
 **Try it safely.** In **Settings → Agents**, turn off automatic spam moves and automatic stars while leaving personalization on. Run a review and open **Show decision history** on a message. Check the recommendation and the examples that informed it. Enable automatic actions when the results suit your mail. Reviews mark messages Done even with automatic actions off.
+
+## Updating to 0.35.4
+
+Quit the old app and replace it with the new one. Keep your existing settings and mail cache. On startup the app checks locally saved originals for misplaced header fields, including a parent message’s ID stored on a reply. This check uses downloaded source and does not reread every mailbox. Messages without saved originals cannot be checked this way.
+
+The IMAP reader now keeps missing fields in position and handles folded message IDs and split UTF-8 characters. If a folder sync reports incomplete headers, retry **Sync**. The app skips incomplete responses to avoid storing guessed values.
+
+If a local model returns separate spam and attention flags, the app accepts them when both decisions are clear and a reason is present. For invalid or contradictory answers, it retries once with clearer formatting instructions. If validation still fails, the email stays pending. Check the selected model under **Settings → Local models**, then use **Run now** to retry.
 
 ## Get started
 

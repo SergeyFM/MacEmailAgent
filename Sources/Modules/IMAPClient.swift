@@ -105,6 +105,35 @@ struct TokenCursor {
     }
 }
 
+private extension TokenCursor {
+    // An unquoted NIL means absent. A quoted "NIL" is real text.
+    mutating func envelopeString() -> String? {
+        switch peek {
+        case .atom(let value) where value.uppercased() == "NIL": skip(); return ""
+        case .quoted(let value): skip(); return IMAPClient.utf8ify(value)
+        case .literal(let bytes): skip(); return String(decoding: bytes, as: UTF8.self)
+        default: return nil
+        }
+    }
+
+    mutating func envelopeAddresses() -> [(name: String, address: String)]? {
+        if case .atom(let value) = peek, value.uppercased() == "NIL" { skip(); return [] }
+        guard expectList() else { return nil }
+        var entries: [(String, String)] = []
+        while !atListClose() {
+            guard expectList(), let name = envelopeString(), envelopeString() != nil,
+                  let mailbox = envelopeString(), let host = envelopeString(), atListClose() else { return nil }
+            expectClose()
+            // Group delimiters have a NIL host and are not mailboxes.
+            if !host.isEmpty && !mailbox.isEmpty {
+                entries.append((IMAPClient.decodeWords(name), mailbox + "@" + host))
+            }
+        }
+        expectClose()
+        return entries
+    }
+}
+
 // MARK: - Client
 
 actor IMAPClient {
@@ -598,7 +627,8 @@ actor IMAPClient {
             var literals: [Data] = []
             var pending = line
             while true {
-                if let m = pending.range(of: #"\{\d+\}\s*$"#, options: .regularExpression) {
+                let marker = Self.literalMarker(in: pending)
+                if let m = marker, m.upperBound == pending.endIndex {
                     // Marker at the line end: the literal starts fresh on the
                     // socket. Keep the marker in the text — parseFetch splices
                     // the literal at the marker's position.
@@ -608,7 +638,7 @@ actor IMAPClient {
                     literals.append(try await readLiteral(n))
                     if trace { FileHandle.standardError.write("IMAPTRACE  lit got \(literals.last?.count ?? -1) rx=\(rx.count)\n".data(using: .utf8)!) }
                     pending = try await readLine(timeoutSeconds: timeoutSeconds)
-                } else if let m = pending.range(of: #"\{\d+\}"#, options: .regularExpression) {
+                } else if let m = marker {
                     // Marker mid-line: the rest of this line starts the
                     // literal. A newline-free literal (a short ENVELOPE
                     // subject) leaves its FOLLOWING text on the same line,
@@ -619,7 +649,7 @@ actor IMAPClient {
                     let n = Self.literalSize(m, in: pending) ?? 0
                     if trace { FileHandle.standardError.write("IMAPTRACE  lit(mid) n=\(n) rx=\(rx.count)\n".data(using: .utf8)!) }
                     let before = String(pending[pending.startIndex..<m.upperBound])
-                    let afterBytes = Data(String(pending[m.upperBound...]).utf8)
+                    let afterBytes = Data(Self.latin1Bytes(String(pending[m.upperBound...])))
                     let take = min(n, afterBytes.count)
                     var data = Data(afterBytes.prefix(take))
                     if data.count < n { data += try await readLiteral(n - data.count) }
@@ -628,20 +658,37 @@ actor IMAPClient {
                     let restBytes = afterBytes.dropFirst(take)
                     pending = restBytes.isEmpty
                         ? try await readLine(timeoutSeconds: timeoutSeconds)
-                        : String(decoding: restBytes, as: UTF8.self)
+                        : Self.latin1(Array(restBytes))
                 } else {
                     text += pending
                     break
                 }
             }
-            // Under UID FETCH the response sequence number IS the UID — use it
-            // when the server omits a UID item.
-            let seqUID = Int(line.dropFirst().split(whereSeparator: { $0 == " " || $0 == "\t" }).first ?? "") ?? 0
+            // The sequence number after "*" can differ from UID. Ignore
+            // unsolicited updates and incomplete envelopes during UID FETCH.
             if trace { FileHandle.standardError.write("IMAPTRACE  parseFetch start\n".data(using: .utf8)!) }
-            let parsed = parseFetch(prefix: text, literals: literals, seqUID: seqUID)
+            guard let parsed = parseFetch(prefix: text, literals: literals),
+                  uids.contains(parsed.uid) else { continue }
             if trace { FileHandle.standardError.write("IMAPTRACE  parseFetch done html=\(parsed.bodyHTML.count) text=\(parsed.bodyText.count)\n".data(using: .utf8)!) }
             out.append(parsed)
         }
+    }
+
+    /// Braces inside a quoted subject are ordinary text, not a byte count.
+    private static func literalMarker(in text: String, from start: String.Index? = nil) -> Range<String.Index>? {
+        guard text.contains("{") else { return nil }
+        var quoted = false, escaped = false
+        for index in text[(start ?? text.startIndex)...].indices {
+            let c = text[index]
+            if escaped { escaped = false; continue }
+            if quoted && c == "\\" { escaped = true; continue }
+            if c == "\"" { quoted.toggle() }
+            if !quoted && c == "{",
+               let marker = text.range(of: #"\{[0-9]+\}"#, options: [.regularExpression, .anchored], range: index..<text.endIndex) {
+                return marker
+            }
+        }
+        return nil
     }
 
     /// The size n of a `{n}` literal marker found by range search in `s`.
@@ -732,9 +779,10 @@ actor IMAPClient {
 
     // MARK: Parsing helpers
 
-    private func parseFetch(prefix: String, literals: [Data], seqUID: Int = 0) -> FetchedMessage {
-        var m = FetchedMessage(uid: seqUID)
-        guard let fetchRange = prefix.range(of: "FETCH") else { return m }
+    func parseFetch(prefix: String, literals: [Data]) -> FetchedMessage? {
+        var m = FetchedMessage(uid: 0)
+        var hasEnvelope = false
+        guard let fetchRange = prefix.range(of: "FETCH", options: .caseInsensitive) else { return nil }
         let rest = String(prefix[fetchRange.upperBound...]).trimmingCharacters(in: .whitespaces)
         // Build the token stream, splicing each captured literal at its
         // `{n}` marker — in order, one per marker (a FETCH may carry several:
@@ -742,24 +790,17 @@ actor IMAPClient {
         var tokens: [IMAPToken] = []
         var litIdx = 0
         var pos = rest.startIndex
-        while let m2 = rest.range(of: #"\{\d+\}"#, options: .regularExpression, range: pos..<rest.endIndex) {
-            tokens += tokenizeIMAP(String(rest[pos..<m2.lowerBound]))
-            if litIdx < literals.count {
-                tokens.append(.literal(literals[litIdx]))
-                litIdx += 1
-            }
-            pos = m2.upperBound
+        while let marker = Self.literalMarker(in: rest, from: pos) {
+            guard litIdx < literals.count, Self.literalSize(marker, in: rest) == literals[litIdx].count else { return nil }
+            tokens += tokenizeIMAP(String(rest[pos..<marker.lowerBound]))
+            tokens.append(.literal(literals[litIdx]))
+            litIdx += 1
+            pos = marker.upperBound
         }
+        guard litIdx == literals.count else { return nil }
         tokens += tokenizeIMAP(String(rest[pos...]))
-
         var cur = TokenCursor(t: tokens)
-        // Skip to the first listOpen (the FETCH data parens).
-        while let p = cur.peek, case .listOpen = p { break }
-        // Walk key/value pairs inside the parens.
-        if cur.expectList() == false {
-            // Some servers emit `* n FETCH (UID ...)` — expectList handles it;
-            // otherwise parse flat.
-        }
+        guard cur.expectList() else { return nil }
         while cur.peek != nil && !cur.atListClose() {
             guard case .atom(let key) = cur.peek else { cur.skip(); continue }
             switch key.uppercased() {
@@ -774,7 +815,8 @@ actor IMAPClient {
                 if let a = cur.atom() { m.size = Int(a) ?? 0 }
             case "ENVELOPE":
                 cur.skip()
-                parseEnvelope(&cur, into: &m)
+                guard !hasEnvelope, parseEnvelope(&cur, into: &m) else { return nil }
+                hasEnvelope = true
             case "BODY[]", "BODY.PEEK[]", "BODY":
                 cur.skip()
                 if case .literal(let data)? = cur.peek {
@@ -792,7 +834,7 @@ actor IMAPClient {
                 cur.skip()
             }
         }
-        cur.expectClose()
+        guard cur.atListClose(), hasEnvelope, m.uid > 0 else { return nil }
         return m
     }
 
@@ -809,127 +851,32 @@ actor IMAPClient {
         return flags
     }
 
-    /// ENVELOPE slots, assigned BY SHAPE, not by position (v0.19.0): real
-    /// Dovecot envelopes put a subject-ish string where the RFC wants the
-    /// from-list and sprinkle NILs, so positional parsing stored "NIL" as
-    /// every subject. Rule: date = first item; every list = one address
-    /// group (from, sender, to, cc in order); `<>…>` string = message-id;
-    /// the first other non-nil string = subject; the rest is in-reply-to
-    /// noise.
-    private func parseEnvelope(_ cur: inout TokenCursor, into m: inout FetchedMessage) {
-        guard cur.expectList() else { return }
-        var date = ""
-        var lists: [[String]] = []
-        var fieldIndex = 0
-        var recipients: [String] = []
-        var strs: [String] = []
-        var first = true
-        while let p = cur.peek, !cur.atListClose() {
-            defer { fieldIndex += 1 }
-            if case .listOpen = p {
-                cur.skip()
-                while !cur.atListClose(), cur.peek != nil {
-                    if case .listOpen = cur.peek {
-                        cur.skip()
-                        var slots: [String] = []
-                        while !cur.atListClose(), cur.peek != nil {
-                            if case .literal(let bytes) = cur.peek { slots.append(Self.latin1(Array(bytes))); cur.skip() }
-                            else if let t = cur.string() { slots.append(t) } else { cur.skip() }
-                        }
-                        cur.expectClose()
-                        lists.append(slots)
-                        if fieldIndex == 5 {
-                            let (raw, email) = interpretAddress(slots)
-                            let name = Self.decodeWords(Self.utf8ify(raw))
-                            let label = name.contains(",") ? "\"\(name)\"" : name
-                            if !email.isEmpty { recipients.append(label.isEmpty ? email : "\(label) <\(email)>") }
-                        }
-                    } else if cur.string() != nil {
-                        continue
-                    } else { cur.skip() }
-                }
-                cur.expectClose()
-            } else if case .literal(let data) = p {
-                cur.skip()
-                if first { date = Self.latin1(Array(data)); first = false }
-                else { strs.append(Self.latin1(Array(data))) }
-            } else if let t = cur.string() {
-                if first { date = t; first = false } else { strs.append(t) }
-            } else { cur.skip() }
-        }
+    /// IMAP ENVELOPE contains ten ordered fields. NIL occupies its own
+    /// position. In-Reply-To and Message-ID can both look like <addresses>.
+    private func parseEnvelope(_ cur: inout TokenCursor, into m: inout FetchedMessage) -> Bool {
+        guard cur.expectList(),
+              let date = cur.envelopeString(), let subject = cur.envelopeString(),
+              let from = cur.envelopeAddresses(),
+              cur.envelopeAddresses() != nil, // Sender
+              cur.envelopeAddresses() != nil, // Reply-To
+              let to = cur.envelopeAddresses(),
+              cur.envelopeAddresses() != nil, // Cc
+              cur.envelopeAddresses() != nil, // Bcc
+              cur.envelopeString() != nil,    // In-Reply-To
+              let messageID = cur.envelopeString(), cur.atListClose() else { return false }
         cur.expectClose()
-        m.date = Self.utf8ify(date)
-        if lists.count > 0 {
-            let (n, a) = interpretAddress(lists[0])
-            m.fromName = n
-            m.fromAddress = a
+        m.date = date
+        m.subject = Self.decodeWords(subject)
+        m.fromName = from.first?.name ?? ""
+        m.fromAddress = from.first?.address ?? ""
+        if m.toAddress.isEmpty {
+            m.toAddress = to.map { entry in
+                let name = entry.name.contains(",") ? "\"\(entry.name)\"" : entry.name
+                return name.isEmpty ? entry.address : "\(name) <\(entry.address)>"
+            }.joined(separator: ", ")
         }
-        if fieldIndex >= 10 {
-            m.toAddress = recipients.joined(separator: ", ")
-        } else if lists.count > 1, m.toAddress.isEmpty {
-            // Shape-based: [0] = from, then sender (usually NIL on Dovecot,
-            // so the next non-empty list is To), then To, then Cc.
-            let toList = !lists[1].isEmpty ? lists[1]
-                : (lists.count > 2 ? lists[2] : [])
-            if !toList.isEmpty {
-                let (n, a) = interpretAddress(toList)
-                // ENVELOPE literals keep their RFC 2047 words raw (Dovecot
-                // does not decode them), so decode like subject/from.
-                m.toAddress = Self.decodeWords(n.isEmpty ? a : "\(n) <\(a)>")
-            }
-        }
-        var subject = ""
-        for raw in strs {
-            let t = raw == "NIL" ? "" : raw
-            if t.isEmpty { continue }
-            if t.hasPrefix("<") && t.hasSuffix(">") && m.messageID.isEmpty {
-                m.messageID = t
-                continue
-            }
-            if subject.isEmpty { subject = t }
-        }
-        m.subject = Self.decodeWords(Self.utf8ify(subject))
-        m.fromName = Self.decodeWords(Self.utf8ify(m.fromName))
-    }
-
-    /// from/to/cc/... = nil | "(" address ")" | "(" 1*address ")";
-    /// address = (personal adomain mailbox) — 3 or 4 slots seen in the wild.
-    private func parseAddressField(_ cur: inout TokenCursor, name: inout String, address: inout String) {
-        if case .atom(let a)? = cur.peek, a.lowercased() == "nil" { cur.skip(); return }
-        guard cur.expectList() else {
-            if case .quoted(let q)? = cur.peek { cur.skip(); address = q }
-            return
-        }
-        var names: [String] = []
-        var addrs: [String] = []
-        while let p = cur.peek, case .listOpen = p {
-            cur.skip()
-            var slots: [String] = []
-            while !cur.atListClose(), cur.peek != nil {
-                if let s = cur.string() { slots.append(s) } else { cur.skip() }
-            }
-            cur.expectClose()
-            let (n, a) = interpretAddress(slots)
-            if !a.isEmpty { addrs.append(a) }
-            if !n.isEmpty { names.append(n) }
-        }
-        cur.expectClose()
-        name = names.first ?? ""
-        address = addrs.first ?? ""
-    }
-
-    /// (personal, adomain, mailbox) or (personal, adomain, mailbox, domain).
-    private func interpretAddress(_ slots: [String]) -> (String, String) {
-        let f = slots.map { $0.lowercased() == "nil" ? "" : $0 }
-        if f.count >= 4 {
-            let domain = f[3]
-            return (f[0], domain.isEmpty ? f[2] : "\(f[2])@\(domain)")
-        }
-        if f.count == 3 {
-            return (f[0], f[1].isEmpty ? f[2] : "\(f[2])@\(f[1])")
-        }
-        if f.count == 2 { return (f[0], f[1]) }
-        return (f.first ?? "", "")
+        m.messageID = messageID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return true
     }
 
     // MARK: MIME
@@ -968,7 +915,7 @@ actor IMAPClient {
         for raw in block.components(separatedBy: "\n") {
             let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
             if (line.hasPrefix(" ") || line.hasPrefix("\t")), var c = current {
-                c.1 += " " + line.trimmingCharacters(in: .whitespaces)
+                c.1 += (c.1.isEmpty ? "" : " ") + line.trimmingCharacters(in: .whitespaces)
                 current = c
                 continue
             }
@@ -1106,29 +1053,35 @@ actor IMAPClient {
     static func decodeWords(_ s: String) -> String {
         guard s.contains("=?") else { return s }
         var out = ""
+        // Some senders split a UTF-8 scalar across adjacent encoded words.
+        // Join the decoded bytes before converting a same-charset run to text.
+        var pending: [UInt8] = []
+        var pendingCharset = ""
+        func flush() {
+            if !pending.isEmpty { out += decodeBytes(pending, pendingCharset) }
+            pending.removeAll(keepingCapacity: true)
+        }
         var rest = Substring(s)
         while let start = rest.range(of: "=?"),
               let q1 = rest.range(of: "?", range: start.upperBound..<rest.endIndex) {
             let afterQ1 = rest[q1.upperBound...]
             guard let encEnd = afterQ1.range(of: "?") else {
-                out += rest[start.lowerBound...]
                 break
             }
             let charset = String(rest[start.upperBound..<q1.lowerBound])
             let encoding = String(afterQ1[afterQ1.startIndex..<encEnd.lowerBound]).uppercased()
             guard encoding == "B" || encoding == "Q" else {
-                out += rest[start.lowerBound...]
                 break
             }
             let afterEnc = afterQ1[encEnd.upperBound...]
             guard let q2 = afterEnc.range(of: "?=") else {
-                out += rest[start.lowerBound...]
                 break
             }
             let payload = String(afterEnc[afterEnc.startIndex..<q2.lowerBound])
             let bytes: [UInt8]
             if encoding == "B" {
-                bytes = Array(Data(base64Encoded: payload) ?? Data())
+                guard let decoded = Data(base64Encoded: payload) else { break }
+                bytes = Array(decoded)
             } else {
                 var b: [UInt8] = []
                 var it = payload.startIndex
@@ -1159,24 +1112,16 @@ actor IMAPClient {
                 bytes = b
             }
             let gap = rest[rest.startIndex..<start.lowerBound]
-            // RFC 2822 unfolding: CRLF + following whitespace between two
-            // encoded words disappears with the fold ("Загрузка_ли" + fold +
-            // "чных" is one word, not two).
-            if !gap.isEmpty {
-                // Any whitespace-only gap between two encoded words is a fold:
-                // RFC 2822 unfolding eats CRLF+WSP, and Dovecot's ENVELOPE
-                // literals collapse the fold to a bare space before we see it.
-                // Real spaces inside a word travel as Q-encodings (_), so a
-                // whitespace gap never means "space" here.
-                if gap.allSatisfy({ $0.isWhitespace }) {
-                    // dropped
-                } else {
-                    out += String(gap)
-                }
+            if !gap.allSatisfy({ $0.isWhitespace }) || pending.isEmpty {
+                flush()
+                out += gap
             }
-            out += decodeBytes(bytes, charset)
+            if pendingCharset != charset.lowercased() { flush() }
+            pendingCharset = charset.lowercased()
+            pending += bytes
             rest = afterEnc[q2.upperBound...]
         }
+        flush()
         out += rest
         return out
     }
