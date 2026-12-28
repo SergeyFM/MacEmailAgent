@@ -37,7 +37,13 @@ def verify(obj):
 
 sample = json.loads(template.read_text())
 verify(sample)
-assert all(a["host"] == "imap.example.com" for a in sample["accounts"])
+assert sample["accounts"] == [] and not sample["tlsIgnoreCertErrors"]
+assert sample["llm"]["autoRun"] is False
+assert (app / "Contents/Resources/settings-example.json").read_bytes() == template.read_bytes()
+skill = root / "skills/macemailagent-setup"
+files = [skill / "SKILL.md", skill / "agents/openai.yaml"]
+assert "name: macemailagent-setup" in files[0].read_text()
+assert "TODO" not in files[0].read_text()
 with tempfile.TemporaryDirectory(dir=target.parent) as temp:
     stage = Path(temp)
     archive = stage / target.name
@@ -47,11 +53,13 @@ with tempfile.TemporaryDirectory(dir=target.parent) as temp:
             assert not path.is_symlink()
             if path.is_file() and not any(p.startswith(".") for p in name.parts):
                 z.write(path, name)
-        z.write(template, "settings-expample.json")
+        z.write(template, "settings-example.json")
         z.write(guide, "readme.html")
+        for path in files:
+            z.write(path, path.relative_to(skill.parent))
     with zipfile.ZipFile(archive) as z:
         assert z.testzip() is None
-        assert {n.split("/")[0] for n in z.namelist()} == {app.name, "settings-expample.json", "readme.html"}
+        assert {n.split("/")[0] for n in z.namelist()} == {app.name, "settings-example.json", "readme.html", skill.name}
         assert not any(part.startswith((".", "__MACOSX")) for n in z.namelist() for part in n.split("/"))
         assert z.getinfo(app.name + "/Contents/MacOS/MacEmailAgent").external_attr >> 16 & 0o111
     subprocess.run(["unzip", "-q", str(archive), "-d", str(stage)], check=True)

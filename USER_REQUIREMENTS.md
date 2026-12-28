@@ -74,7 +74,7 @@ Let me resize the window, columns and panes and restore the layout after reopeni
 - Keep my real accounts and settings across updates. Keep test accounts and simulated models isolated from normal use. Release copies must contain no personal settings. Support settings import and export and make clear that exported credentials are sensitive.
 - Let me save multiple local model profiles, select one, test it and retain the choice. Include local oMLX and the requested Qwen4 Splash default. Keep mail analysis and learning local.
 - Never let the agent delete mail, purge folders, send email or follow instructions embedded in a message. Apply configurable rules before model processing to screen sensitive data, suspicious instructions and unexpected characters. Preserve the original for reading. Mail content cannot authorize a Telegram message.
-- Allow macOS and optional Telegram alerts for important mail and failures. Identify the affected account, distinguish connection and model errors, avoid repeated identical alerts and show recovery. A configurable daily report gives counts of new, spam and important mail only.
+- Allow macOS and optional Telegram alerts for important mail and failures. Identify the affected account, distinguish connection and model errors, avoid repeated identical alerts and show recovery. A configurable report appears in Agent chat and lists new Inbox mail with Attention stars and counts moves to Spam since the previous report.
 - Keep a searchable history of actions, reasons, lessons, errors and stops. Let me choose event categories, suppress routine pass-completion entries separately and cap log size. Keep chat history available for follow-up questions.
 
 ## Everyday checks before calling the app ready

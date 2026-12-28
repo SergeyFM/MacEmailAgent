@@ -749,6 +749,8 @@ final class SettingsPaneController: NSViewController {
             case \PromptSettings.spamPrompt:
                 contentStack.addArrangedSubview(labeledCheck("Move detected spam automatically", draft.prompts.moveSpam) { [weak self] in self?.draft.prompts.moveSpam = $0 })
                 contentStack.addArrangedSubview(labeledCheck("Use learned spam and legitimate mail patterns", draft.prompts.learnSpam) { [weak self] in self?.draft.prompts.learnSpam = $0 })
+                contentStack.addArrangedSubview(labeledField("Usual mail languages", draft.prompts.usualLanguages) { [weak self] in self?.draft.prompts.usualLanguages = $0 })
+                hint("Mail mainly in other languages is more likely to be spam. Check its purpose and your corrections before deciding. Language alone never decides.")
                 hint("Turn off automatic moves to record recommendations in decision history. Spam takes priority over stars.")
             case \PromptSettings.importancePrompt:
                 contentStack.addArrangedSubview(labeledCheck("Set Attention stars and send alerts automatically", draft.prompts.applyStars) { [weak self] in self?.draft.prompts.applyStars = $0 })
@@ -756,7 +758,9 @@ final class SettingsPaneController: NSViewController {
                 hint("Turn off automatic stars for recommendations only. Manual stars stay under your control.")
             default:
                 contentStack.addArrangedSubview(labeledCheck("Use recent conversation for follow-up questions", draft.prompts.chatHistory) { [weak self] in self?.draft.prompts.chatHistory = $0 })
-                contentStack.addArrangedSubview(labeledStepper("Briefing messages per account", draft.prompts.briefingSize, min: 1, max: 12) { [weak self] in self?.draft.prompts.briefingSize = Int($0) })
+                contentStack.addArrangedSubview(labeledStepper("Briefing messages per folder", draft.prompts.briefingSize, min: 1, max: 12) { [weak self] in self?.draft.prompts.briefingSize = Int($0) })
+                contentStack.addArrangedSubview(labeledPopup("Reply language", ["Match question", "English", "German", "Russian"], draft.prompts.replyLanguage) { [weak self] in self?.draft.prompts.replyLanguage = $0 })
+                contentStack.addArrangedSubview(labeledCheck("Translate subjects outside usual languages in summaries", draft.prompts.translateSubjects) { [weak self] in self?.draft.prompts.translateSubjects = $0 })
                 hint("Set the style and priorities for chat and summaries. Mail tools are read-only. Explicit commands remain available.")
             }
             let inspect = NSButton(title: "Inspect " + title + "…", target: self, action: #selector(inspectAgent(_:)))
@@ -829,7 +833,7 @@ final class SettingsPaneController: NSViewController {
         mirrorToggle?.isEnabled = n.telegramCommandsSince != nil
         hint("Mirroring shares new Mac exchanges and uses recent chat history for follow-up questions on both devices. Replies may include private email details.")
         hint("Allows this Telegram account to ask about mail, sync, run the agent, move spam and change stars. Replies can contain private mail. Send /help while the Mac app is running.")
-        hint("Save with a token and chat ID to enable delivery. Clear both to disconnect. Attention alerts include account, message ID, sender, subject and reason. Connection and model alerts include only service status and account ID. Reports contain counts.")
+        hint("Save with a token and chat ID to enable delivery. Clear both to disconnect. Attention alerts include account, message ID, sender, subject and reason. Connection and model alerts include only service status and account ID. Reports include dates, senders, subjects and Attention stars for new Inbox mail.")
         contentStack.addArrangedSubview(sectionLabel("Advanced"))
         contentStack.addArrangedSubview(labeledField("Telegram API URL", n.telegramBaseURL) { [weak self] in self?.draft.notifications.telegramBaseURL = $0 })
     }

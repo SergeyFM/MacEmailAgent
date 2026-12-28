@@ -348,7 +348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         menu.addItem(menuItem("Agent chat…", key: "l", mods: .command) { self.showChat() })
         menu.addItem(menuItem("Log…", key: "") { self.showLog() })
         menu.addItem(menuItem("Learn from current mailbox", key: "") {
-            guard let acc = ctx.settings.settings.accounts.first(where: { $0.id == self.mainVC?.selectedAccountID }) ?? ctx.settings.settings.accounts.first else { return }
+            guard let acc = ctx.settings.settings.accounts.first(where: { $0.id == self.mainVC?.selectedAccountID }) else { return }
             if (try? ctx.tasks.enqueueLearnExisting(accountID: acc.id)) != nil {
                 ctx.loop.runAuxiliary()
             }
@@ -410,7 +410,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         addMenu(agentMenu, "Agent chat…", "l", .command) { self.showChat() }
         addMenu(agentMenu, "Log…", "l", [.command, .shift]) { self.showLog() }
         addMenu(agentMenu, "Learn from current mailbox", "") {
-            guard let acc = ctx.settings.settings.accounts.first(where: { $0.id == self.mainVC?.selectedAccountID }) ?? ctx.settings.settings.accounts.first else { return }
+            guard let acc = ctx.settings.settings.accounts.first(where: { $0.id == self.mainVC?.selectedAccountID }) else { return }
             _ = try? ctx.tasks.enqueueLearnExisting(accountID: acc.id)
             ctx.loop.runAuxiliary()
         }

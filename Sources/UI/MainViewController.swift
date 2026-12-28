@@ -520,7 +520,19 @@ final class MainViewController: NSViewController {
     private var previewCloseButton: NSButton!
 
     private var currentAccount = ""
-    var selectedAccountID: String { currentAccount }
+    private var unified = false
+    private var catalog = [UnifiedFolder]()
+    private var accountLabels = [String: String]()
+    private var messageLayoutKey: String { unified ? "messagesUnified" : "messages" }
+    private var activePaths: [String: String] {
+        if unified { return catalog.first { $0.key == currentFolder }?.paths ?? [:] }
+        return currentAccount.isEmpty ? [:] : [currentAccount: currentFolder]
+    }
+    var selectedAccountID: String {
+        guard unified else { return currentAccount }
+        let ids = Set(selectedMessages().map(\.accountID))
+        return ids.count == 1 ? (ids.first ?? "") : ""
+    }
     /// One row per account header + per mailbox under it (grouped tree,
     /// v0.14.0 "support several mailboxes").
     private struct FolderRow: Equatable {
@@ -533,6 +545,7 @@ final class MainViewController: NSViewController {
     private var folderRows: [FolderRow] = []
     private var currentFolder = "INBOX"
     private var messages: [MailMessage] = []
+    private var messageIndexes = [Int: Int]()
     private var isSearchMode = false
     private var refreshTimer: Timer?
 
@@ -566,6 +579,7 @@ final class MainViewController: NSViewController {
     // MARK: - View construction
 
     override func loadView() {
+        unified = ctx.settings.settings.uiLayout.unifiedMailboxes
         let root = NSView()
         let split = NSSplitView()
         split.isVertical = true
@@ -634,6 +648,28 @@ final class MainViewController: NSViewController {
         folderScroll.drawsBackground = false
         folderScroll.autohidesScrollers = true
         left.addSubview(folderScroll)
+        let mode = NSSegmentedControl(images: [
+            NSImage(systemSymbolName: "tray.2", accessibilityDescription: "Separate mailboxes")!,
+            NSImage(systemSymbolName: "tray.full", accessibilityDescription: "Unified mailbox")!
+        ], trackingMode: .selectOne, target: self, action: #selector(changeMailboxMode(_:)))
+        mode.identifier = .init("mailboxMode")
+        mode.controlSize = .small
+        mode.segmentStyle = .rounded
+        mode.selectedSegment = unified ? 1 : 0
+        mode.setToolTip("Separate mailboxes", forSegment: 0)
+        mode.setToolTip("Unified mailbox", forSegment: 1)
+        mode.setAccessibilityLabel("Mailbox view")
+        for i in 0...1 { mode.setWidth(32, forSegment: i) }
+        mode.translatesAutoresizingMaskIntoConstraints = false
+        left.addSubview(mode)
+        let cleanup = NSButton(image: NSImage(systemSymbolName: "trash", accessibilityDescription: "Empty Trash & Junk")!,
+                               target: self, action: #selector(emptyWasteFolders(_:)))
+        cleanup.setAccessibilityLabel("Empty Trash & Junk…")
+        cleanup.controlSize = .small
+        cleanup.bezelStyle = .rounded
+        cleanup.toolTip = "Review and permanently empty Trash, Junk and Spam across all IMAP accounts"
+        cleanup.translatesAutoresizingMaskIntoConstraints = false
+        left.addSubview(cleanup)
 
         // Middle pane: message list (+ empty-state label) stacked over a
         // collapsible chat panel — two arranged subviews of a horizontal
@@ -649,7 +685,9 @@ final class MainViewController: NSViewController {
             if [51, 117].contains(ev.keyCode),
                ev.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
                 // Delete in Trash must never invoke the separate Empty Trash action.
-                if !ev.isARepeat, let trash = self.ctx.sync.trashMailbox(accountID: self.currentAccount),
+                if self.unified {
+                    if !ev.isARepeat && self.currentFolder != "Trash" { self.moveSelected(to: "Trash", learn: false) }
+                } else if !ev.isARepeat, let trash = self.ctx.sync.trashMailbox(accountID: self.currentAccount),
                    trash != self.currentFolder {
                     self.moveSelected(to: trash, learn: false)
                 }
@@ -666,22 +704,7 @@ final class MainViewController: NSViewController {
         // The agent checkbox and the Attention star get short headers (the
         // columns are narrow); the ID column (v0.15.0) shows the app-assigned
         // hex short id — the same handle the chat accepts as "#1A".
-        for (id, title, width) in [
-            ("id", "ID", 44), ("agent", "\u{2713}", 26), ("flag", "\u{2606}", 24),
-            ("date", "Date", ProcessInfo.processInfo.environment["MEA_DATEW"] != nil ? 96 : 130),
-            ("from", "From", 116), ("to", "To", 100), ("subject", "Subject", 215),
-        ] {
-            let c = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
-            c.title = title
-            c.width = CGFloat(width)
-            c.minWidth = 24
-            if ProcessInfo.processInfo.environment["MEA_NOHDRCELL"] == nil {
-                c.headerCell.target = self
-                c.headerCell.action = #selector(headerSortClicked(_:))
-            }
-            messageTable.addTableColumn(c)
-        }
-        applySavedTableLayout(messageTable, key: "messages")
+        configureMessageColumns()
         // v0.25.4: the default sort is date-descending; the header must
         // already carry the arrow on the very first frame (the report:
         // "the Date header has no sort symbol" on a fresh launch).
@@ -696,11 +719,8 @@ final class MainViewController: NSViewController {
             messageTable.headerView?.addSubview(button)
         }
         layoutAddressChecks()
-        // The header cell's target/action never fires from a synthetic CGEvent
-        // click (it only fires programmatically), so a click gesture on the
-        // header view carries the sort (v0.17.0).
-        if ProcessInfo.processInfo.environment["MEA_NOGEST"] == nil,
-           let hv = messageTable.headerView {
+        // A single click handler prevents a second toggle via header-cell actions.
+        if let hv = messageTable.headerView {
             let g = NSClickGestureRecognizer(target: self,
                                              action: #selector(headerGesture(_:)))
             hv.addGestureRecognizer(g)
@@ -965,7 +985,13 @@ final class MainViewController: NSViewController {
             folderScroll.topAnchor.constraint(equalTo: left.topAnchor, constant: 8),
             folderScroll.leadingAnchor.constraint(equalTo: left.leadingAnchor),
             folderScroll.trailingAnchor.constraint(equalTo: left.trailingAnchor),
-            folderScroll.bottomAnchor.constraint(equalTo: left.bottomAnchor),
+            folderScroll.bottomAnchor.constraint(equalTo: cleanup.topAnchor, constant: -6),
+            mode.leadingAnchor.constraint(equalTo: left.leadingAnchor, constant: 8),
+            mode.centerYAnchor.constraint(equalTo: cleanup.centerYAnchor),
+            cleanup.leadingAnchor.constraint(greaterThanOrEqualTo: mode.trailingAnchor, constant: 4),
+            cleanup.widthAnchor.constraint(equalToConstant: 30),
+            cleanup.trailingAnchor.constraint(equalTo: left.trailingAnchor, constant: -8),
+            cleanup.bottomAnchor.constraint(equalTo: left.bottomAnchor, constant: -9),
 
             msgScroll.topAnchor.constraint(equalTo: messagesBox.topAnchor),
             msgScroll.leadingAnchor.constraint(equalTo: messagesBox.leadingAnchor),
@@ -1285,7 +1311,7 @@ final class MainViewController: NSViewController {
                 guard let s = self, s.messageTable.tableColumns.count > 4 else { return }
                 let hc = s.messageTable.tableColumns[4].headerCell
                 fputs("PROGCLICK|\(String(describing: hc.identifier))\n", stderr)
-                s.headerSortClicked(hc)
+                s.applySort(s.messageTable.tableColumns[4].identifier.rawValue)
             }
         }
         // Harness hook: seed the column sort (MEA_SORT="subject:asc") so cases
@@ -1388,36 +1414,97 @@ final class MainViewController: NSViewController {
 
     // MARK: - Refresh
 
-    private func refreshAll() {
-        // Grouped tree: one header row per account, one row per mailbox.
+    private func configureMessageColumns() {
+        let header = messageTable.headerView
+        for column in messageTable.tableColumns { messageTable.removeTableColumn(column) }
+        for (id, title, width) in [
+            ("id", "ID", 44), ("agent", "\u{2713}", 26), ("flag", "\u{2606}", 24),
+            ("date", "Date", ProcessInfo.processInfo.environment["MEA_DATEW"] != nil ? 96 : 130),
+            ("mailbox", "Mailbox", 154), ("from", "From", 116), ("to", "To", 100), ("subject", "Subject", 215),
+        ] {
+            if id == "mailbox" && !unified { continue }
+            let c = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
+            c.title = title
+            c.width = CGFloat(width)
+            c.minWidth = 24
+            messageTable.addTableColumn(c)
+        }
+        if let header { messageTable.headerView = header }
+        applySavedTableLayout(messageTable, key: messageLayoutKey)
+    }
+
+    @objc private func changeMailboxMode(_ sender: NSSegmentedControl) {
+        let next = sender.selectedSegment == 1
+        guard next != unified else { return }
+        let focus = selectedMessages().first
+        let oldPaths = activePaths
+        rememberPosition()
+        tableLayoutSaveTimer?.invalidate()
+        messageTable.tableLayoutSave(key: messageLayoutKey, into: ctx.settings)
+        do { try ctx.settings.update { $0.uiLayout.unifiedMailboxes = next } }
+        catch {
+            sender.selectedSegment = unified ? 1 : 0
+            showMailError("Couldn’t save mailbox view", detail: error.localizedDescription)
+            return
+        }
+        unified = next
+        searchField.stringValue = ""
+        isSearchMode = false
+        configureMessageColumns()
+        layoutAddressChecks()
+        let account = focus?.accountID ?? ctx.settings.settings.accounts.first { oldPaths[$0.id] != nil }?.id
+        refreshAll(focus: account.flatMap { id in oldPaths[id].map { (id, $0) } }, switching: true)
+        if let focus { selectMessage(focus) }
+    }
+
+    private func refreshAll(focus: (String, String)? = nil, switching: Bool = false) {
+        let accounts = ctx.settings.settings.accounts
+        let oldLabels = accountLabels
+        let oldPaths = activePaths
+        let counts = (try? ctx.store.visibleCounts()) ?? [:]
+        let duplicates = Dictionary(grouping: accounts, by: \.username)
+        accountLabels = [:]
+        for acc in accounts {
+            accountLabels[acc.id] = acc.username.isEmpty ? acc.id :
+                (duplicates[acc.username]?.count == 1 ? acc.username : "\(acc.username) (\(acc.id))")
+        }
         var rows: [FolderRow] = []
-        for acc in ctx.settings.settings.accounts {
-            // Header = the address when known (v0.23.0), so an account
-            // that has never synced still shows up in the panel.
-            let label = acc.username.isEmpty ? acc.id : acc.username
-            rows.append(FolderRow(accountID: acc.id, name: label, count: 0, isHeader: true))
-            if let err = ctx.loop.accountErrors[acc.id] {
-                rows.append(FolderRow(accountID: acc.id, name: "· " + err, count: 0,
-                                      isHeader: true, isStatus: true))
-            }
-            let mbs = (try? ctx.store.mailboxes(accountID: acc.id)) ?? []
-            for mb in mbs {
-                rows.append(FolderRow(accountID: acc.id, name: mb.name,
-                                      count: (try? ctx.store.count(accountID: acc.id, mailbox: mb.name)) ?? 0,
-                                      isHeader: false))
+        let oldCatalog = catalog
+        catalog = unified ? ((try? UnifiedFolder.catalog(ctx)) ?? []) : []
+        if unified {
+            rows.append(FolderRow(accountID: "", name: "Unified Mailbox", count: 0, isHeader: true))
+            for folder in catalog {
+                let total = folder.paths.reduce(0) { $0 + (counts[$1.key]?[$1.value] ?? 0) }
+                rows.append(FolderRow(accountID: "", name: folder.key, count: total, isHeader: false))
             }
         }
-        let changed = rows != folderRows
+        for acc in accounts {
+            let label = accountLabels[acc.id] ?? acc.id
+            if !unified { rows.append(FolderRow(accountID: acc.id, name: label, count: 0, isHeader: true)) }
+            if let err = ctx.loop.accountErrors[acc.id] {
+                rows.append(FolderRow(accountID: acc.id, name: "· " + (unified ? label + " " : "") + err,
+                                      count: 0, isHeader: true, isStatus: true))
+            }
+            if unified { continue }
+            for mb in (try? ctx.store.mailboxes(accountID: acc.id)) ?? [] {
+                rows.append(FolderRow(accountID: acc.id, name: mb.name,
+                                      count: counts[acc.id]?[mb.name] ?? 0, isHeader: false))
+            }
+        }
+        let changed = rows != folderRows || catalog != oldCatalog || oldLabels != accountLabels
         folderRows = rows
-        let valid = rows.firstIndex { !$0.isHeader && $0.accountID == currentAccount && $0.name == currentFolder }
-        let selected = valid ?? rows.firstIndex { !$0.isHeader && $0.name == "INBOX" } ?? rows.firstIndex { !$0.isHeader }
+        let valid = switching || oldPaths.isEmpty ? nil : rows.firstIndex { !$0.isHeader && $0.accountID == currentAccount && $0.name == currentFolder }
+        let preferred = focus.flatMap { folderIndex(account: $0.0, path: $0.1) }
+        let selected = preferred ?? valid ?? rows.firstIndex { !$0.isHeader && $0.name == "INBOX" } ?? rows.firstIndex { !$0.isHeader }
         updatingTables = true
         if changed { folderTable.reloadData() }
         if let selected, selected != folderTable.selectedRow {
             folderTable.selectRowIndexes([selected], byExtendingSelection: false)
         }
         updatingTables = false
-        if valid == nil || (changed && messages.isEmpty && !isSearchMode) {
+        if valid != nil && (oldPaths != activePaths || oldLabels != accountLabels) {
+            reloadMessages(preserveSelection: true)
+        } else if valid == nil || (changed && messages.isEmpty && !isSearchMode) {
             let folder = selected.map { rows[$0] }
             setFolder(account: folder?.accountID ?? "", mailbox: folder?.name ?? "")
             if valid == nil {
@@ -1429,47 +1516,55 @@ final class MainViewController: NSViewController {
         updateStatus()
     }
 
+    private func folderIndex(account: String, path: String) -> Int? {
+        if unified {
+            guard let key = catalog.first(where: { $0.paths[account] == path })?.key else { return nil }
+            return folderRows.firstIndex { !$0.isHeader && $0.name == key }
+        }
+        return folderRows.firstIndex { !$0.isHeader && $0.accountID == account && $0.name == path }
+    }
+
     func revealMessage(_ hex: String) {
         guard let message = try? ctx.store.message(shortHex: hex) else { return }
         refreshAll()
-        guard let folder = folderRows.firstIndex(where: { !$0.isHeader && $0.accountID == message.accountID && $0.name == message.mailbox }) else { return }
+        guard let folder = folderIndex(account: message.accountID, path: message.mailbox) else { return }
         searchField.stringValue = ""
         isSearchMode = false
-        setFolder(account: message.accountID, mailbox: message.mailbox)
+        setFolder(account: folderRows[folder].accountID, mailbox: folderRows[folder].name)
         folderTable.selectRowIndexes([folder], byExtendingSelection: false)
         reloadMessages()
+        selectMessage(message)
+    }
+
+    private func selectMessage(_ message: MailMessage) {
         guard let index = messages.firstIndex(where: { $0.shortID == message.shortID }) else { return }
         messageTable.selectRowIndexes([index], byExtendingSelection: false)
         messageTable.scrollRowToVisible(index)
         rememberPosition()
-        loadReading(uid: message.uid, mailbox: message.mailbox)
+        loadReading(message)
     }
 
     private func reloadMessages(preserveSelection: Bool = false, refreshStatus: Bool = true) {
         let keep = preserveSelection ? Set(selectedMessages().map(\.shortID)) : []
         listedRevision = ctx.store.db.messageRevision
         do {
-            if isSearchMode {
-                messages = try ctx.store.search(query: searchField.stringValue,
-                    scope: .folder(accountID: currentAccount, mailbox: currentFolder),
-                    limit: -1, sortKey: sortKey, sortAsc: sortAsc)
-            } else {
-                messages = try ctx.store.messages(accountID: currentAccount, mailbox: currentFolder,
-                    limit: -1, sortKey: sortKey, sortAsc: sortAsc)
-            }
-            if sortKey == "to" || (sortKey == "from" && ctx.settings.settings.fromEmailFirst) {
-                let keyed = messages.map { ($0, messageText($0, column: sortKey)) }
+            messages = try ctx.store.list(query: isSearchMode ? searchField.stringValue : nil,
+                                          scope: .folders(activePaths), sortKey: sortKey, sortAsc: sortAsc)
+            if ["mailbox", "from", "to", "subject"].contains(sortKey) {
+                let keyed = messages.map { ($0, messageText($0, column: sortKey).trimmingCharacters(in: .whitespacesAndNewlines)) }
                 messages = keyed.sorted {
-                    $0.1.localizedCaseInsensitiveCompare($1.1) == (sortAsc ? .orderedAscending : .orderedDescending)
+                    if $0.1.isEmpty != $1.1.isEmpty { return !$0.1.isEmpty }
+                    return $0.1.localizedCaseInsensitiveCompare($1.1) == (sortAsc ? .orderedAscending : .orderedDescending)
                 }.map { $0.0 }
             }
             emptyLabel.stringValue = isSearchMode ? "No matching messages" :
-                (currentAccount.isEmpty ? "Add a mailbox or sync to get started" : "No messages")
+                (activePaths.isEmpty ? "Add a mailbox or sync to get started" : "No messages")
         } catch {
             messages = []
             emptyLabel.stringValue = "Couldn’t load messages"
             ctx.log.append(category: "errors", level: .warn, message: "Message list failed \(error)")
         }
+        messageIndexes = Dictionary(uniqueKeysWithValues: messages.indices.map { (messages[$0].shortID, $0) })
         updatingTables = true
         messageTable.reloadData()
         let restore = restoringFolder
@@ -1499,7 +1594,7 @@ final class MainViewController: NSViewController {
         } else if let first = indexes.first, !preserveSelection || !keep.contains(readingID ?? -1) ||
                     !indexes.contains(where: { messages[$0].shortID == readingID }) {
             let m = messages[first]
-            loadReading(uid: m.uid, mailbox: m.mailbox)
+            loadReading(m)
         }
         if refreshStatus { updateStatus() }
     }
@@ -1544,7 +1639,7 @@ final class MainViewController: NSViewController {
             reloadMessages(preserveSelection: true, refreshStatus: false)
         }
         let q = ctx.tasks.queuedCount()
-        let pending = (try? ctx.store.count(accountID: currentAccount, mailbox: currentFolder, pendingOnly: true)) ?? 0
+        let pending = activePaths.reduce(0) { $0 + ((try? ctx.store.count(accountID: $1.key, mailbox: $1.value, pendingOnly: true)) ?? 0) }
         let address = folderRows.first { $0.isHeader && !$0.isStatus && $0.accountID == currentAccount }?.name ?? "No mailbox selected"
         // Timer / execution segment (v0.14.6): the last execution's error
         // wins, then the tumbler state, then the countdown to the next fire.
@@ -1560,8 +1655,8 @@ final class MainViewController: NSViewController {
         } else {
             agentPart = "timer on"
         }
-        var line = currentAccount.isEmpty ? "\(address) · \(agentPart)" :
-            "\(address) · \(pending) pending in \(currentFolder) · queue \(q) · \(agentPart)"
+        var line = activePaths.isEmpty ? "\(address) · \(agentPart)" :
+            "\(address) · \(pending) pending in \(folderLabel(currentAccount, currentFolder)) · queue \(q) · \(agentPart)"
         // The error clause can carry a raw provider blob; the status bar is
         // one line, so cap it (v0.14.6).
         if line.count > 160 { line = String(line.prefix(159)) + "…" }
@@ -1598,12 +1693,8 @@ final class MainViewController: NSViewController {
         view.needsLayout = true
     }
 
-    private func loadReading(uid: Int, mailbox: String) {
-        let acc = currentAccount
-        guard let row = messages.first(where: { $0.uid == uid && $0.mailbox == mailbox && $0.accountID == acc }) else {
-            clearReading()
-            return
-        }
+    private func loadReading(_ row: MailMessage) {
+        let (acc, uid, mailbox) = (row.accountID, row.uid, row.mailbox)
         readingTask?.cancel()
         if readingID != row.shortID {
             sourceMessage = nil
@@ -1625,7 +1716,7 @@ final class MainViewController: NSViewController {
                 ctx.log.append(category: "errors", level: .warn, message: "Body #\(row.shortHex) unavailable. \(error)")
                 available = false
             }
-            guard !Task.isCancelled, readingID == row.shortID, currentAccount == acc, currentFolder == mailbox else { return }
+            guard !Task.isCancelled, readingID == row.shortID, activePaths[acc] == mailbox else { return }
             guard var m = try? ctx.store.message(accountID: acc, uid: uid, mailbox: mailbox),
                   m.shortID == row.shortID, !m.isDeleted else { clearReading(); return }
             sourceMessage = m
@@ -1835,7 +1926,7 @@ final class MainViewController: NSViewController {
     }
 
     private func isSpamFolder(_ name: String) -> Bool {
-        name == ctx.sync.spamMailbox(accountID: currentAccount)
+        unified ? name == "Spam" : name == ctx.sync.spamMailbox(accountID: currentAccount)
     }
 
     private func messageMenu() -> NSMenu {
@@ -1844,11 +1935,17 @@ final class MainViewController: NSViewController {
         let sel = selectedMessages()
         let enabled = !sel.isEmpty
         let folderIsSpam = isSpamFolder(currentFolder)
+        let accounts = Set(sel.map(\.accountID))
+        func available(_ key: String) -> Bool {
+            !unified || catalog.first { $0.key == key }?.supports(accounts) == true
+        }
         func add(_ title: String, tag: Int, enabled: Bool) {
             let item = NSMenuItem(title: title, action: #selector(ctxAction(_:)), keyEquivalent: "")
             item.target = self
             item.tag = tag
-            item.isEnabled = enabled
+            let key = [1: "Spam", 2: "Spam", 3: "INBOX", 4: "INBOX", 8: "Trash"][tag]
+            item.isEnabled = enabled && (key.map(available) ?? true)
+            if let key, enabled && !available(key) { item.toolTip = missingDestination(key, accounts) }
             menu.addItem(item)
         }
         if folderIsSpam {
@@ -1880,15 +1977,36 @@ final class MainViewController: NSViewController {
         add("Preview agent prompt…", tag: 14, enabled: sel.count == 1)
         add("Request a fresh decision on next run", tag: 7, enabled: enabled && !folderIsSpam)
         menu.addItem(.separator())
-        let trash = ctx.sync.trashMailbox(accountID: currentAccount)
-        add(trash == currentFolder ? "Empty entire Trash…" : "Move to Trash", tag: 8, enabled: enabled && trash != nil)
+        if unified {
+            let destinations = NSMenu()
+            destinations.autoenablesItems = false
+            for folder in catalog where folder.key != currentFolder && folder.canFile {
+                let item = destinations.addItem(withTitle: folder.title, action: #selector(moveToFolder(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = folder.key
+                item.isEnabled = folder.supports(accounts)
+                if !item.isEnabled { item.toolTip = missingDestination(folder.key, accounts) }
+            }
+            let move = menu.addItem(withTitle: "Move To", action: nil, keyEquivalent: "")
+            move.submenu = destinations
+            move.isEnabled = enabled && !destinations.items.isEmpty
+            add("Move to Trash", tag: 8, enabled: enabled && currentFolder != "Trash")
+        } else {
+            let trash = ctx.sync.trashMailbox(accountID: currentAccount)
+            add(trash == currentFolder ? "Empty entire Trash…" : "Move to Trash", tag: 8, enabled: enabled && trash != nil)
+        }
         return menu
+    }
+
+    @objc private func moveToFolder(_ sender: NSMenuItem) {
+        guard unified, let key = sender.representedObject as? String else { return }
+        moveSelected(to: key, learn: false)
     }
 
     @objc private func ctxAction(_ sender: NSMenuItem) {
         switch sender.tag {
-        case 1: moveSelected(to: ctx.sync.spamMailbox(accountID: currentAccount), learn: true)
-        case 2: moveSelected(to: ctx.sync.spamMailbox(accountID: currentAccount), learn: false)
+        case 1: moveSelected(to: unified ? "Spam" : ctx.sync.spamMailbox(accountID: currentAccount), learn: true)
+        case 2: moveSelected(to: unified ? "Spam" : ctx.sync.spamMailbox(accountID: currentAccount), learn: false)
         case 3: moveSelected(to: "INBOX", learn: true)
         case 4: moveSelected(to: "INBOX", learn: false)
         case 5: markSelected(flagged: true)
@@ -1906,14 +2024,16 @@ final class MainViewController: NSViewController {
     }
 
     private func updateLearningButton() {
+        let currentAccount = selectedAccountID
         learningButton.isEnabled = !currentAccount.isEmpty
-        let batches = starBatches.values.filter { $0.account == currentAccount && $0.completed < $0.ids.count }
+        let batches = starBatches.values.filter { (unified || $0.account == currentAccount) && $0.completed < $0.ids.count }
         if !batches.isEmpty {
             let done = batches.reduce(0) { $0 + $1.completed }
             let total = batches.reduce(0) { $0 + $1.ids.count }
             learningButton.title = "Learning stars · \(done) of \(total)"
             return
         }
+        guard !currentAccount.isEmpty else { learningButton.title = "Review learning"; return }
         do {
             let pending = try ctx.store.db.int("SELECT count(*) FROM messages WHERE account_id=?1 AND agent_done=0 AND agent_done_by='learn' AND lower(flags) NOT LIKE '%deleted%'") { $0.bindText(currentAccount, 1) }
             let saved = try ctx.store.db.int("SELECT count(*) FROM notes WHERE account_id=?1 AND kind IN ('lesson','attention')") { $0.bindText(currentAccount, 1) }
@@ -1940,7 +2060,8 @@ final class MainViewController: NSViewController {
     }
 
     private func showInspector(preview: Bool = false, agent: LearningInspector.Agent = .spam) {
-        let inspector = LearningInspector(ctx: ctx, accountID: currentAccount,
+        guard !selectedAccountID.isEmpty else { return }
+        let inspector = LearningInspector(ctx: ctx, accountID: selectedAccountID,
                                           message: selectedMessages().first, preview: preview, agent: agent)
         inspector.onClose = { [weak self] in self?.settingsPane?.refreshAgentStatistics() }
         presentAsModalWindow(inspector)
@@ -1989,7 +2110,7 @@ final class MainViewController: NSViewController {
     private var clearingFolder = false
 
     func folderContextMenu(row: Int) -> NSMenu? {
-        guard folderRows.indices.contains(row) else { return nil }
+        guard !unified, folderRows.indices.contains(row) else { return nil }
         let target = folderRows[row]
         guard !target.isHeader, !target.isStatus,
               let account = ctx.settings.settings.accounts.first(where: { $0.id == target.accountID }),
@@ -2004,6 +2125,59 @@ final class MainViewController: NSViewController {
         item.isEnabled = !clearingFolder && account.provider == "imap"
         if account.provider != "imap" { item.title = "Delete All Messages (IMAP only)" }
         return menu
+    }
+
+    @objc private func emptyWasteFolders(_ button: NSButton) {
+        guard !clearingFolder else { return }
+        clearingFolder = true
+        button.isEnabled = false
+        let title = button.toolTip
+        button.toolTip = "Checking…"
+        Task {
+            defer {
+                clearingFolder = false
+                button.toolTip = title
+                button.isEnabled = true
+            }
+            do {
+                let failures = try await ctx.sync.clearWasteFolders { @MainActor [weak self] preview in
+                    guard let self, self.view.window?.isVisible == true else { return false }
+                    let alert = NSAlert()
+                    alert.messageText = preview.total > 0 ? "Permanently delete \(preview.total) messages?" :
+                        (preview.lines.isEmpty ? "No folders available to empty" : "All checked folders are empty")
+                    var lines = preview.lines
+                    if !preview.skipped.isEmpty { lines += ["", "Skipped"] + preview.skipped }
+                    alert.informativeText = "Trash, Junk and Spam across IMAP accounts. Counts include hidden and server-only mail. Folders stay in place."
+                    if !lines.isEmpty {
+                        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 390, height: min(230, CGFloat(lines.count * 21 + 18))))
+                        scroll.hasVerticalScroller = true
+                        scroll.autohidesScrollers = true
+                        scroll.borderType = .bezelBorder
+                        let text = NSTextView(frame: scroll.contentView.bounds)
+                        text.isEditable = false
+                        text.textContainerInset = NSSize(width: 5, height: 5)
+                        text.font = .systemFont(ofSize: 13)
+                        text.string = lines.joined(separator: "\n")
+                        scroll.documentView = text
+                        alert.accessoryView = scroll
+                    }
+                    guard preview.total > 0 else { alert.runModal(); return false }
+                    alert.alertStyle = .warning
+                    alert.informativeText += " This cannot be undone."
+                    alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+                    alert.addButton(withTitle: "Delete Permanently").hasDestructiveAction = true
+                    guard alert.runModal() == .alertSecondButtonReturn else { return false }
+                    button.toolTip = "Emptying…"
+                    return true
+                }
+                guard let failures else { return }
+                refreshAll()
+                reloadMessages(preserveSelection: true)
+                if !failures.isEmpty {
+                    showMailError("Some folders could not be emptied", detail: failures.joined(separator: "\n") + "\nSync before retrying.")
+                }
+            } catch { showMailError("Cleanup interrupted", detail: "\(error)") }
+        }
     }
 
     @objc private func clearClickedFolder(_ sender: NSMenuItem) {
@@ -2034,11 +2208,15 @@ final class MainViewController: NSViewController {
     }
 
     private func deleteSelected() {
+        if unified {
+            if currentFolder != "Trash" { moveSelected(to: "Trash", learn: false) }
+            return
+        }
         let sel = selectedMessages()
         let acc = currentAccount
         guard !sel.isEmpty, let trash = ctx.sync.trashMailbox(accountID: acc) else { return }
         guard sel.allSatisfy({ $0.mailbox == trash }) else {
-            performMoves(sel, account: acc, destination: trash, learn: false)
+            performMoves(sel, destination: trash, learn: false)
             return
         }
         let alert = NSAlert()
@@ -2061,38 +2239,67 @@ final class MainViewController: NSViewController {
     private func moveSelected(to request: String, learn: Bool) {
         let sel = selectedMessages()
         guard !sel.isEmpty else { return }
-        performMoves(sel, account: currentAccount, destination: request, learn: learn)
+        performMoves(sel, destination: request, learn: learn)
     }
 
     private var moveTasks: [UUID: Task<Void, Never>] = [:]
     private var finishMoves = false
 
-    private func performMoves(_ selection: [MailMessage], account: String, destination: String, learn: Bool) {
+    private func missingDestination(_ key: String, _ accounts: Set<String>) -> String {
+        let folder = catalog.first { $0.key == key }
+        let missing = accounts.filter { folder?.paths[$0] == nil }.map { accountLabels[$0] ?? $0 }.sorted()
+        return "\(folder?.title ?? key) is unavailable for " + missing.joined(separator: ", ")
+    }
+
+    private func performMoves(_ selection: [MailMessage], destination: String, learn: Bool) {
+        let accounts = Set(selection.map(\.accountID))
+        let paths: [String: String]
+        if unified {
+            guard let target = catalog.first(where: { $0.key == destination }), target.supports(accounts) else {
+                showMailError("No messages moved", detail: missingDestination(destination, accounts))
+                return
+            }
+            guard let fresh = try? UnifiedFolder.catalog(ctx).first(where: { $0.key == destination }),
+                  fresh == target else {
+                refreshAll()
+                showMailError("No messages moved", detail: "The destination changed. Check the folders and try again.")
+                return
+            }
+            paths = target.paths
+        } else {
+            guard accounts == [currentAccount] else { return }
+            paths = [currentAccount: destination]
+        }
+        let plan = selection.compactMap { m -> (MailMessage, String)? in
+            guard let path = paths[m.accountID], path != m.mailbox else { return nil }
+            return (m, path)
+        }
+        guard !plan.isEmpty else { return }
         let id = UUID()
         finishMoves = false
         moveTasks[id] = Task {
             defer { moveTasks[id] = nil; updateAgentButton() }
             updateAgentButton()
             var failures: [String] = []
-            for message in selection {
+            var moved = 0
+            for (message, path) in plan {
                 guard !Task.isCancelled && !finishMoves else { break }
-                do { try await moveOne(message, accountID: account, to: destination, learn: learn) }
-                catch {
+                do {
+                    try await ctx.moveByUser(message, to: path, learn: learn) { !self.finishMoves }
+                    moved += 1
+                } catch {
                     if Task.isCancelled { break }
-                    failures.append("#\(message.shortHex) · \(error)")
+                    failures.append("\(accountLabels[message.accountID] ?? message.accountID) · #\(message.shortHex) · \(error)")
                 }
-                reloadMessages(preserveSelection: true)
             }
+            reloadMessages(preserveSelection: true)
             refreshAll()
+            let summary = "\(moved) moved, \(failures.count) failed, \(plan.count - moved - failures.count) unfinished"
+            ctx.log.append(category: "mail", message: summary)
             if !failures.isEmpty {
-                showMailError("Couldn’t complete \(failures.count) move(s)", detail: failures.prefix(4).joined(separator: "\n"))
+                showMailError(summary, detail: failures.prefix(4).joined(separator: "\n"))
             }
         }
-    }
-
-    private func moveOne(_ m: MailMessage, accountID acc: String, to request: String, learn: Bool) async throws {
-        guard m.accountID == acc else { throw AgentLoop.AgentError.simple("Moving between accounts is unavailable.") }
-        try await ctx.moveByUser(m, to: request, learn: learn) { !self.finishMoves }
     }
 
     // MARK: - Drag & drop onto the Mailboxes panel (v0.25.0)
@@ -2162,41 +2369,46 @@ final class MainViewController: NSViewController {
 
     /// The drag & drop logic without NSDraggingInfo, so the harness
     /// self-test can drive it without a live drag session (v0.25.0).
-    func dndValidate(_ pb: NSPasteboard, row: Int) -> NSDragOperation {
-        guard folderRows.indices.contains(row), let items = pb.pasteboardItems, !items.isEmpty else { return [] }
+    private func dropSelection(_ pb: NSPasteboard, row: Int) -> [MailMessage]? {
+        guard folderRows.indices.contains(row), let items = pb.pasteboardItems, !items.isEmpty else { return nil }
         let target = folderRows[row]
-        guard !target.isHeader, !target.isStatus, target.accountID == currentAccount else { return [] }
+        guard !target.isHeader, !target.isStatus, target.accountID == currentAccount else { return nil }
+        let source = activePaths
+        let paths: [String: String]
+        if unified {
+            guard let folder = catalog.first(where: { $0.key == target.name }), folder.canFile else { return nil }
+            paths = folder.paths
+        } else {
+            paths = [target.accountID: target.name]
+        }
+        var dragged = [MailMessage]()
+        var seen = Set<Int>()
         for item in items {
-            guard let value = item.string(forType: Self.meaMessage), !value.isEmpty else { return [] }
+            guard let value = item.string(forType: Self.meaMessage) else { return nil }
             for line in value.split(separator: "\n", omittingEmptySubsequences: false) {
                 let parts = line.split(separator: "|", maxSplits: 3, omittingEmptySubsequences: false)
-                guard parts.count == 4, parts[0] == target.accountID, parts[3] == currentFolder,
-                      parts[3] != target.name, Int(parts[1]) != nil, Int(parts[2]) != nil else { return [] }
+                guard parts.count == 4, let uid = Int(parts[1]), let id = Int(parts[2]),
+                      seen.insert(id).inserted, let index = messageIndexes[id], messages.indices.contains(index) else { return nil }
+                let m = messages[index]
+                guard m.shortID == id, m.uid == uid, m.accountID == parts[0], m.mailbox == parts[3],
+                      source[m.accountID] == m.mailbox, let path = paths[m.accountID], path != m.mailbox else { return nil }
+                dragged.append(m)
             }
         }
-        return .move
+        return dragged.isEmpty ? nil : dragged
+    }
+
+    func dndValidate(_ pb: NSPasteboard, row: Int) -> NSDragOperation {
+        dropSelection(pb, row: row) == nil ? [] : .move
     }
 
     @discardableResult
     func dndAccept(_ pb: NSPasteboard, row: Int) -> Bool {
-        guard dndValidate(pb, row: row) == .move, let items = pb.pasteboardItems else { return false }
-        let r = folderRows[row]
-        let lines = items.flatMap { Self.dragLines($0.string(forType: Self.meaMessage) ?? "") }
-        let visible = Dictionary(uniqueKeysWithValues: messages.map { ($0.shortID, $0) })
-        var seen = Set<Int>()
-        var dragged = [MailMessage]()
-        for line in lines {
-            let parts = line.split(separator: "|", maxSplits: 3)
-            guard parts.count == 4, let uid = Int(parts[1]), let id = Int(parts[2]),
-                  seen.insert(id).inserted, let message = visible[id],
-                  message.accountID == r.accountID, message.accountID == parts[0],
-                  message.uid == uid, message.mailbox == parts[3] else { return false }
-            dragged.append(message)
-        }
-        guard !dragged.isEmpty else { return false }
-        let spam = ctx.sync.spamMailbox(accountID: r.accountID)
-        let learns = (currentFolder == "INBOX" && r.name == spam) || (currentFolder == spam && r.name == "INBOX")
-        performMoves(dragged, account: r.accountID, destination: r.name, learn: learns)
+        guard let dragged = dropSelection(pb, row: row) else { return false }
+        let destination = folderRows[row].name
+        let learns = (currentFolder == "INBOX" && isSpamFolder(destination)) ||
+            (isSpamFolder(currentFolder) && destination == "INBOX")
+        performMoves(dragged, destination: destination, learn: learns)
         return true
     }
 
@@ -2235,7 +2447,7 @@ final class MainViewController: NSViewController {
         }
         if focus >= 0, focus < messages.count {
             let m = messages[focus]
-            loadReading(uid: m.uid, mailbox: m.mailbox)
+            loadReading(m)
         }
         return true
     }
@@ -2313,7 +2525,7 @@ final class MainViewController: NSViewController {
         for m in sel {
             _ = try? ctx.store.setAgentDone(accountID: m.accountID, uid: m.uid,
                                             done: done, by: "user", mailbox: m.mailbox)
-            if let i = messages.firstIndex(where: { $0.uid == m.uid && $0.mailbox == m.mailbox }) {
+            if let i = messages.firstIndex(where: { $0.shortID == m.shortID }) {
                 messages[i].agentDone = done
             }
             n += 1
@@ -2333,8 +2545,8 @@ final class MainViewController: NSViewController {
     private func reprocessSelected() {
         let sel = selectedMessages()
         guard !sel.isEmpty else { return }
-        let acc = currentAccount
         for m in sel {
+            let acc = m.accountID
             _ = try? ctx.store.setAgentDone(accountID: acc, uid: m.uid, done: false, by: "recheck", mailbox: m.mailbox)
             _ = try? ctx.tasks.enqueueClassify(accountID: acc, uid: m.uid, mailbox: m.mailbox)
         }
@@ -2411,6 +2623,7 @@ final class MainViewController: NSViewController {
                 if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
                 guard let self, !Task.isCancelled else { return }
                 manualSyncStarted = nil
+                refreshAll()
                 updateCountLabel()
                 if !result.failures.isEmpty { countLabel.stringValue = "sync failed" }
                 updateStatus()
@@ -2768,7 +2981,7 @@ final class MainViewController: NSViewController {
     /// Base header titles; the sort arrow is appended by updateHeaderArrows.
     private static let columnTitles: [String: String] = [
         "id": "ID", "agent": "\u{2713}", "flag": "\u{2606}",  // narrow columns
-        "date": "Date", "from": "From", "to": "To", "subject": "Subject",
+        "mailbox": "Mailbox", "date": "Date", "from": "From", "to": "To", "subject": "Subject",
     ]
 
     private func updateHeaderArrows() {
@@ -2811,7 +3024,7 @@ final class MainViewController: NSViewController {
         ctx.log.append(category: "ui", message: "view mode: \(mode.rawValue)")
         let row = messageTable.selectedRow
         if row >= 0, row < messages.count {
-            loadReading(uid: messages[row].uid, mailbox: messages[row].mailbox)
+            loadReading(messages[row])
         }
     }
 
@@ -2838,7 +3051,7 @@ final class MainViewController: NSViewController {
         for m in messages {
             _ = try? ctx.store.setAgentDone(accountID: m.accountID, uid: m.uid,
                                             done: done, by: "user", mailbox: m.mailbox)
-            if let i = messages.firstIndex(where: { $0.uid == m.uid && $0.mailbox == m.mailbox }) {
+            if let i = messages.firstIndex(where: { $0.shortID == m.shortID }) {
                 messages[i].agentDone = done
             }
             n += 1
@@ -2877,15 +3090,6 @@ final class MainViewController: NSViewController {
         applySort(messageTable.tableColumns[index].identifier.rawValue)
     }
 
-    @objc private func headerSortClicked(_ sender: Any?) {
-        if MailStoreSupportDirectory.isTest, ProcessInfo.processInfo.environment["MEA_TEXTDUMP"] != nil {
-            fputs("SORTCLICK|\(type(of: sender))\n", stderr)
-        }
-        guard let hc = sender as? NSTableHeaderCell else { return }
-        guard let col = messageTable.tableColumns.first(where: { $0.headerCell === hc }) else { return }
-        applySort(col.identifier.rawValue)
-    }
-
     struct FolderPosition: Codable {
         let changed: Date
         let selected: Int?
@@ -2902,7 +3106,7 @@ final class MainViewController: NSViewController {
     @objc private func mailScrollEnded(_ notification: Notification) { rememberPosition() }
 
     private func rememberPosition() {
-        guard !updatingTables, !isSearchMode, !currentAccount.isEmpty, !messages.isEmpty else { return }
+        guard !updatingTables, !isSearchMode, !activePaths.isEmpty, !messages.isEmpty else { return }
         let visible = messageTable.visibleRect
         let top = messageTable.rows(in: visible).location
         let first = messages.indices.contains(top) ? top : 0
@@ -2926,7 +3130,8 @@ final class MainViewController: NSViewController {
         restoringFolder = true
         currentAccount = account
         currentFolder = mailbox
-        let saved = ctx.settings.settings.uiLayout.folderSorts[account]?[mailbox]
+        let layout = ctx.settings.settings.uiLayout
+        let saved = unified ? layout.unifiedSorts[mailbox] : layout.folderSorts[account]?[mailbox]
         let sort = saved.flatMap { Self.columnTitles[$0.column] == nil ? nil : $0 } ?? defaultSort
         sortKey = sort.column
         sortAsc = sort.ascending
@@ -2936,23 +3141,25 @@ final class MainViewController: NSViewController {
     /// First click sorts (ascending for text columns, descending for
     /// date/id); a repeat on the same column toggles the direction.
     func applySort(_ id: String) {
-        guard !currentAccount.isEmpty, !currentFolder.isEmpty, Self.columnTitles[id] != nil else { return }
+        guard !activePaths.isEmpty, !currentFolder.isEmpty, Self.columnTitles[id] != nil else { return }
         if sortKey == id {
             sortAsc.toggle()
         } else {
             sortKey = id
-            sortAsc = (id == "from" || id == "to" || id == "subject")
+            sortAsc = (id == "mailbox" || id == "from" || id == "to" || id == "subject")
         }
         do {
             try ctx.settings.update {
-                $0.uiLayout.folderSorts[currentAccount, default: [:]][currentFolder] =
-                    FolderSort(column: sortKey, ascending: sortAsc)
+                let sort = FolderSort(column: sortKey, ascending: sortAsc)
+                if unified { $0.uiLayout.unifiedSorts[currentFolder] = sort }
+                else { $0.uiLayout.folderSorts[currentAccount, default: [:]][currentFolder] = sort }
             }
         } catch {
             ctx.log.append(category: "errors", level: .warn, message: "Could not save folder sort: \(error)")
         }
         updateHeaderArrows()
         reloadMessages()
+        if !messages.isEmpty { messageTable.scrollRowToVisible(0) }
         rememberPosition()
     }
 
@@ -2961,7 +3168,7 @@ final class MainViewController: NSViewController {
     private func updateCountLabel() {
         guard let label = countLabel else { return }
         if manualSyncStarted != nil { label.stringValue = "syncing…"; return }
-        let total = (try? ctx.store.count(accountID: currentAccount, mailbox: currentFolder)) ?? messages.count
+        let total = isSearchMode ? activePaths.reduce(0) { $0 + ((try? ctx.store.count(accountID: $1.key, mailbox: $1.value)) ?? 0) } : messages.count
         label.stringValue = isSearchMode ? "\(messages.count) of \(total) filtered"
                                          : "\(total) messages"
     }
@@ -3043,7 +3250,7 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
         tableLayoutSaveTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
             guard let self else { return }
             self.folderTable.tableLayoutSave(key: "folders", into: self.ctx.settings)
-            self.messageTable.tableLayoutSave(key: "messages", into: self.ctx.settings)
+            self.messageTable.tableLayoutSave(key: self.messageLayoutKey, into: self.ctx.settings)
         }
     }
 
@@ -3070,7 +3277,8 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
     /// Mailbox list label; marks the account's spam folder so the user can
     /// see which one the agent moves spam into (v0.13.4 request).
     private func folderLabel(_ accountID: String, _ name: String) -> String {
-        name == ctx.sync.spamMailbox(accountID: accountID) ? "\(name)  (spam)" : name
+        if unified { return catalog.first { $0.key == name }?.title ?? name }
+        return name == ctx.sync.spamMailbox(accountID: accountID) ? "\(name)  (spam)" : name
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -3100,9 +3308,8 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
         let now = CACurrentMediaTime()
         guard now >= nextFollowTime, !updatingTables, messageTable.window?.isVisible == true,
               !messageTable.isHiddenOrHasHiddenAncestor,
-              let task = ctx.loop.workingMessage, task.accountID == currentAccount,
-              task.mailbox == currentFolder,
-              let index = messages.firstIndex(where: { $0.uid == task.uid }),
+              let task = ctx.loop.workingMessage, activePaths[task.accountID] == task.mailbox,
+              let index = messages.firstIndex(where: { ($0.accountID, $0.mailbox, $0.uid) == task }),
               index < messageTable.numberOfRows,
               let clip = messageTable.enclosingScrollView?.contentView,
               let offset = Self.followOffset(row: messageTable.rect(ofRow: index),
@@ -3121,7 +3328,7 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 clip.animator().setBoundsOrigin(target)
             } completionHandler: { [weak self] in
-                guard let self, self.currentAccount == task.accountID, self.currentFolder == task.mailbox else { return }
+                guard let self, self.activePaths[task.accountID] == task.mailbox else { return }
                 self.rememberPosition()
             }
         }
@@ -3142,7 +3349,7 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
         let message = messages[index]
         let processing = ctx.loop.workingMessage.map { $0 == (message.accountID, message.mailbox, message.uid) } ?? false
         row.isWorking = processing || starBatches.values.contains {
-            $0.account == message.accountID && $0.ids.contains(message.shortID)
+            $0.ids.contains(message.shortID)
         }
     }
 
@@ -3155,6 +3362,9 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
             let cell = tableView.makeView(withIdentifier: id, owner: self) as? NSTableCellView ?? textCell(id)
             cell.textField?.textColor = .labelColor
             cell.toolTip = r.name
+            if unified, !r.isHeader, let folder = catalog.first(where: { $0.key == r.name }) {
+                cell.toolTip = folder.paths.map { "\(accountLabels[$0.key] ?? $0.key) · \($0.value)" }.sorted().joined(separator: "\n")
+            }
             if key == "name" {
                 if r.isStatus {
                     let d = NSFont.systemFont(ofSize: 10).fontDescriptor
@@ -3169,7 +3379,7 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
                 } else {
                     let title = folderLabel(r.accountID, r.name)
                     let symbol: String
-                    if title != r.name { symbol = "tray.full" }
+                    if unified ? r.name == "Spam" : title != r.name { symbol = "tray.full" }
                     else {
                         switch r.name.lowercased() {
                         case "inbox": symbol = "tray"
@@ -3296,7 +3506,7 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
             cell.textField?.stringValue = messageText(m, column: key)
             cell.textField?.textColor = key == "date" ? .secondaryLabelColor : .labelColor
             cell.textField?.font = .systemFont(ofSize: key == "date" ? 11 : 13, weight: key == "from" || (!m.agentDone && key == "subject") ? .medium : .regular)
-            cell.toolTip = cell.textField?.stringValue
+            cell.toolTip = key == "mailbox" ? "\(accountLabels[m.accountID] ?? m.accountID) · \(m.mailbox)" : cell.textField?.stringValue
             return cell
         }
     }
@@ -3335,6 +3545,7 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
 
     func messageText(_ m: MailMessage, column: String) -> String {
         switch column {
+        case "mailbox": return accountLabels[m.accountID] ?? m.accountID
         case "id": return m.shortHex
         case "date": return Self.shortDate(m.date)
         case "from":
@@ -3389,7 +3600,7 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
         rememberPosition()
         let row = tv.selectedRow
         self.ctx.log.append(category: "ui", message: "didSelectRow row=\(row) count=\(messages.count)")
-        if row >= 0, row < messages.count { loadReading(uid: messages[row].uid, mailbox: messages[row].mailbox) }
+        if row >= 0, row < messages.count { loadReading(messages[row]) }
         else { clearReading() }
     }
 

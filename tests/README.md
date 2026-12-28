@@ -58,3 +58,7 @@ Use synthetic mail for actions that change a mailbox. Check notification deliver
 The settings flow checks the saved column order, quoted recipient names, multiple addresses, both switches and persistence. Smoke checks standard IMAP envelopes, summary generation, move learning boundaries and scoped permanent deletion in the mock mailbox. To reproduce the two documentation screenshots run `bash tests/guide.sh` with Screen Recording access. This opens a temporary demo containing only synthetic messages.
 
 Run `python3 tools/release.py` after rebuilding and regenerating the HTML. The packaging check verifies the extracted signature, ZIP layout, executable permissions and embedded guide images. The repository excludes captured personal screens, caches and test results.
+
+## Unified mailboxes
+
+Run `bash tests/unified-mailboxes.sh` in a macOS GUI session. It drives AppKit controls in a temporary profile with two loopback IMAP fixtures on ports 31941 and 31942. It checks matching UIDs, localized folder roles, search, mode switching, safe mixed selections, drag and drop, Delete, server destinations and first-use POP3 spam filing.

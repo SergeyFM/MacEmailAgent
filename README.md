@@ -8,9 +8,13 @@ You can also **ask the agent about your email**. Try “What are my new emails a
 
 ![Illustrated tour of the timer, spam learning, email summaries and private reading](img/guide/overview.png)
 
+## Unified mailboxes
+
+Use the tray icons below Mailboxes to switch between separate accounts and a unified list. New installations start unified. The Mailbox column shows the account for each row. Spam and Trash use each account’s folder settings. Custom folders match by full path. Mixed selections stay in their original accounts, and a missing destination blocks the move. The adjacent trash icon opens a separate review for permanent cleanup across accounts.
+
 ## How smart are the agents?
 
-Version 0.35.4 uses one local language model for three jobs. Your corrections change which examples and patterns the app supplies for a decision. The model weights stay unchanged, and the instructions you write stay yours.
+Version 0.40.0 uses one local language model for three jobs. Your corrections change which examples and patterns the app supplies for a decision. The model weights stay unchanged, and the instructions you write stay yours.
 
 | Agent | What it can learn or do | Where to check it |
 | --- | --- | --- |
@@ -24,7 +28,21 @@ Version 0.35.4 uses one local language model for three jobs. Your corrections ch
 
 **Try it safely.** In **Settings → Agents**, turn off automatic spam moves and automatic stars while leaving personalization on. Run a review and open **Show decision history** on a message. Check the recommendation and the examples that informed it. Enable automatic actions when the results suit your mail. Reviews mark messages Done even with automatic actions off.
 
-## Updating to 0.35.4
+## Multilingual mail in 0.37.0
+
+**Agents → Spam agent → Usual mail languages** defaults to English, German and Russian. The agent checks other languages more critically. It considers the main text, expected transactions and specific corrections before deciding. A foreign name or a multilingual footer alone should have no effect. Clear the field to remove the preference.
+
+**Agents → Assistant agent** lets you choose the reply language. By default the local model follows the question and uses English for bare IDs and commands. Summaries keep the original subject and request a translation for languages outside your usual list. Translation quality depends on your local model. Recent summaries are cached in memory until the app quits or the cache evicts them.
+
+The default text filters now preserve international writing systems and continuous prose. Updating replaces the previous factory filters while preserving custom rules. Saved learning examples retain their original text. The next analysis uses the new filters. Earlier chat replies stay unchanged, so request the ID again for a new summary. Chat now uses compact paragraphs and colored date bands with the full date for Today.
+
+## Reports and chat in 0.36.0
+
+Agent chat groups recent exchanges by day, then by week and month. Mail listings use local dates and include times for the last seven days. Tap a Telegram mail command like `/EC1` to request a summary immediately. It leaves the message in place.
+
+Reports now include sender and subject information. Check who can see your notifications and Telegram chat. The first report after upgrading can include counts for earlier arrivals without individual listings. The app starts tracking those IDs with the next sync.
+
+## Header and model recovery
 
 Quit the old app and replace it with the new one. Keep your existing settings and mail cache. On startup the app checks locally saved originals for misplaced header fields, including a parent message’s ID stored on a reply. This check uses downloaded source and does not reread every mailbox. Messages without saved originals cannot be checked this way.
 
@@ -36,7 +54,7 @@ If a local model returns separate spam and attention flags, the app accepts them
 
 **From the ZIP** · On an Apple silicon Mac running macOS 14 or later, extract the archive and move MacEmailAgent.app into Applications. The app is locally signed and has not been notarized. macOS may block it on first launch. Verify the source before opening. On an update, quit the previous process first. Review notification permissions and the timer after reopening.
 
-Use Settings to configure your account. The included settings-expample.json is an optional template with placeholder accounts and blank secrets. Importing settings replaces configuration. Export a private backup before importing. The app keeps its data outside the bundle.
+Open **macemailagent-setup/SKILL.md** for a short setup walkthrough. To use it with Codex, copy the macemailagent-setup folder into ~/.codex/skills/ and start a new session. Fresh installs already use settings-example.json with no accounts or credentials. Importing settings replaces configuration. Export a private backup before importing. The app keeps its data outside the bundle.
 
 **From source** · Install Apple Command Line Tools and build from the repository root.
 
@@ -66,7 +84,7 @@ Click the **Attention star** to mark mail for later or clear the mark. Clicking 
 
 The Spam agent compares the purpose of mail from the same address. When it finds distinct examples you kept and rejected, a separate local model pass compares the new message with one example from each side. This helps distinguish a personal reply from a digest or a delivery update from an offer. The examples share one matching slot. Spam personalization and the match limit control this feature. A manual sender override takes priority.
 
-**Assistant agent** controls the style of chat responses and Inbox briefings. Choose whether to use recent conversation and how many messages to summarize per account. Turning off conversation context leaves the transcript intact.
+**Assistant agent** controls the style of chat responses and Inbox and Spam briefings. Choose whether to use recent conversation and how many messages to summarize per folder and account. Turning off conversation context leaves the transcript intact.
 
 **Learning** shows patterns for the current account and recent corrections. Before the first compaction, each agent looks at the latest 500 feedback examples per outcome. Recent feedback counts more, contradictory evidence can suppress a pattern, and automatic predictions are excluded. A close sender and subject match can count after one correction. The model weighs matching patterns alongside the current message. Decision history shows which patterns it received.
 
@@ -94,7 +112,7 @@ Right-click an email and choose **Preview agent prompt** to see the current clas
 
 ## Find pending mail and review decisions
 
-Click a column heading to sort, then click again to reverse the order. Each folder in each account remembers its own sort column and direction. Column order, widths and address display remain shared.
+Switch to **From**, **To** or **Subject** for A → Z (↑). **Date** starts with the newest messages and **ID** with the highest number (↓). Clicking the same heading again reverses the order. The list scrolls to the first row after sorting. Each folder in each account remembers its own sort column and direction. Column order, widths and address display remain shared.
 
 Each folder remembers the selected email and scroll position for one hour after the last change. With the message list focused, press **Delete** to move the selection to Trash without learning. Delete has no effect inside Trash.
 
@@ -111,24 +129,25 @@ Open **Chat** (⌘L) on the Mac. For phone access, use a dedicated bot, select y
 
 | Ask or type | What happens |
 | --- | --- |
-| What are my new emails about? · `/brief` | Summarize new Inbox arrivals or recent cached mail. The Assistant agent defaults to six messages per account. If the model cannot provide a summary, show excerpts. |
+| Check new messages and give me a report · `/brief` | Sync and summarize Inbox and Spam separately for the last seven days. The default is six messages per folder and account. Excerpts appear if the model is unavailable. |
+| What is EC1 about? · `EC1` · `#EC1` · `/EC1` | Summarize one message. |
 | What’s new? · `/new` | Shows up to six recent cached Inbox messages per account and pending counts. |
 | Show my mailboxes · `/mailboxes` | Lists accounts, folders and cached message counts. |
 | Check email · `/check` | Syncs all accounts without sorting. Reports the time, number of accounts checked and new Inbox arrivals, then shows recent mail. |
 | Run the agent · `/run` | Requests a full sync and processing pass. Use `/status` for progress. |
 | `/attention` | Lists up to ten starred messages per account. |
-| Mark #1A as spam · `/spam 1A` | Moves the Inbox message to Spam and learns from the correction. |
+| Mark #1A as spam · `/spam 1A 2B` | Checks the full list, skips duplicates and learns from each Inbox move to Spam. |
 | Mark #1A as not spam · `/unspam 1A` | Returns the message to Inbox and learns from the correction. |
 | `/star 1A` · `/unstar 1A` | Changes the Attention star without learning. |
 | `/important 1A` · `/unimportant 1A` | Adds or removes a star and records the correction. |
 
-Replace 1A with a message’s short ID. Use one ID per action. Other questions, such as “Why was #1A moved?”, use the local model with read-only mail tools. Telegram replies may include private mail details. Phone requests and replies appear in the Mac transcript. Enable “Mirror Mac questions and replies to Telegram” to share new Mac exchanges and use recent conversation history on both devices. This may send private email details to your Telegram account. With mirroring off, Mac questions stay local and each Telegram question starts without transcript context.
+Replace 1A with a message’s short ID. Separate IDs for `/spam` with spaces or commas. Other actions take one ID. Other questions, such as “Why was #1A moved?”, use the local model with read-only mail tools. Telegram replies may include private mail details. Phone requests and replies appear in the Mac transcript. Enable “Mirror Mac questions and replies to Telegram” to share new Mac exchanges and use recent conversation history on both devices. This may send private email details to your Telegram account. With mirroring off, Mac questions stay local and each Telegram question starts without transcript context.
 
 Only direct messages from the configured private account can trigger commands. The app ignores forwards, edits, group messages and messages older than ten minutes. Use one polling client per bot. Turn off the chat checkbox to keep alerts only.
 
 ## Optional Telegram alerts
 
-Open **Settings → Telegram → Open BotFather**. Use `/newbot`, paste the token, then open the new bot and tap Start. Click **Verify bot and find chats**, choose a conversation and save. This lookup reads recent bot updates without sending a test message. If another client handles updates, enter the chat ID manually. Clear both fields to disconnect. Telegram delivery leaves this Mac. Attention alerts include the account, short message ID, sender, subject and reason. These details also leave your Mac when you enable Telegram delivery. Connection and model alerts include only service status and the account ID. Choose daily or weekly counts under **Alerts & reports**. Counts carry forward if delivery fails on every enabled channel.
+Open **Settings → Telegram → Open BotFather**. Use `/newbot`, paste the token, then open the new bot and tap Start. Click **Verify bot and find chats**, choose a conversation and save. This lookup reads recent bot updates without sending a test message. If another client handles updates, enter the chat ID manually. Clear both fields to disconnect. Telegram delivery leaves this Mac. Attention alerts include the account, short message ID, sender, subject and reason. These details also leave your Mac when you enable Telegram delivery. Connection and model alerts include only service status and the account ID. Choose daily or weekly reports under **Alerts & reports**. Agent chat keeps a copy. Each report counts arrivals and moves to Spam since the last successful report and lists new mail still in Inbox with ★ for Attention. Counts carry forward if delivery fails on every enabled channel.
 
 ## Inspect a message
 
@@ -159,6 +178,7 @@ Search applies to the open folder and cached text. Try `invoice "Project Atlas" 
 - Keep TLS certificate verification enabled. A certificate error can indicate the wrong server. Check the hostname and certificate with the provider. The ignore-errors setting affects all mail accounts.
 - The model endpoint must use loopback. Guardrails filter model input. They leave the source message intact. HTML defaults to no network. Remote media may disclose that you opened an email. JavaScript is disabled in every mode.
 - If the model fails, check **Local models → Test model**, then retry **Run now**. Sync and reading remain available. If a move reports a missing COPYUID, inspect both folders before retrying. The server may already have copied the message.
+- Click **Empty Trash & Junk…** below the mailbox list to review Trash, Junk and Spam across all IMAP accounts together. Check the folder names, server counts and any skipped folders. **Delete Permanently** removes the listed messages, including hidden and server-only mail, without learning. Cancel is the default. Folders stay in place. A folder that changes during confirmation is skipped. Other confirmed folders can still be emptied. Sync before retrying skipped folders. This action requires UID EXPUNGE and is available only in the Mac app.
 - Right-click an IMAP folder and choose **Delete All Messages…**. Check the account, folder and server count. Confirmation permanently removes all messages, including hidden and unsynced mail, without moving them to Trash. The folder stays. Cancel is the default. This manual action requires UID EXPUNGE and is unavailable to the agent.
 - **Empty Trash permanently removes all messages in the indicated Trash folders.** Review the confirmation carefully. Only you can empty Trash.
 

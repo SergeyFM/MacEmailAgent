@@ -45,7 +45,7 @@ def decide(body):
     user = next((m.get("content") or "" for m in reversed(msgs) if m.get("role") == "user"), "")
     has_tool_result = any(m.get("role") == "tool" for m in msgs)
 
-    if "Write an Inbox briefing" in sys_text and not tools and "design review on Friday" in user:
+    if "Summarize this email" in sys_text and not tools and "design review on Friday" in user:
         ids = re.findall(r"^#[0-9A-F]+", user, re.M)
         return {"mode": "brief", "content": "\n".join(i + " Friday design review." for i in ids), "tool_calls": []}
 

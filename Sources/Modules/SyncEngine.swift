@@ -401,14 +401,80 @@ actor SyncEngine {
         return preview.uids.count
     }
 
-    private struct FolderSnapshot {
+    // Bulk cleanup is available only through the manual sidebar action.
+    nonisolated static func cleanupTarget(_ box: IMAPMailbox, account: AccountSettings) -> Bool {
+        let flags = Set(box.attributes.map { $0.lowercased() })
+        let name = box.name.lowercased()
+        let protected = ["inbox", "sent", "sent mail", "sent items", "drafts", "archive", "all mail",
+                         account.sentFolderName.lowercased()]
+        guard account.provider == "imap", !name.isEmpty, !protected.contains(name),
+              flags.isDisjoint(with: ["\\noselect", "\\sent", "\\drafts", "\\all", "\\archive", "\\flagged", "\\important", "\\inbox"]),
+              !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { return false }
+        let configured = [account.trashFolderName, account.spamFolderName].map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return !flags.isDisjoint(with: ["\\trash", "\\junk", "\\spam"]) ||
+            ["trash", "junk", "spam", "junk email", "junk e-mail", "[gmail]/spam", "[gmail]/trash"].contains(name) ||
+            configured.contains(box.name)
+    }
+
+    struct CleanupPreview {
+        fileprivate struct Entry {
+            let account: AccountSettings
+            let folder: String
+            let snapshot: FolderSnapshot
+        }
+        fileprivate var entries = [Entry]()
+        fileprivate(set) var skipped = [String]()
+        var total: Int { entries.reduce(0) { $0 + $1.snapshot.uids.count } }
+        var lines: [String] {
+            entries.map { "\($0.account.id) · \($0.folder) — \($0.snapshot.uids.count)" }
+        }
+    }
+
+    private func cleanupFolders(_ acc: AccountSettings) async throws -> [String] {
+        await acquire(acc.id)
+        defer { release(acc.id) }
+        guard account(acc.id) == acc else { throw AgentLoop.AgentError.simple("Account changed.") }
+        let c = try await client(for: acc)
+        let boxes = try await c.listMailboxes()
+        return Set(boxes.filter { Self.cleanupTarget($0, account: acc) }.map(\.name)).sorted()
+    }
+
+    func clearWasteFolders(confirm: @Sendable (CleanupPreview) async -> Bool) async throws -> [String]? {
+        var preview = CleanupPreview()
+        for acc in settings.settings.accounts where acc.provider == "imap" {
+            try Task.checkCancellation()
+            do {
+                for folder in try await cleanupFolders(acc) {
+                    do {
+                        let snapshot = try await folderSnapshot(acc, folder, approved: nil)
+                        preview.entries.append(.init(account: acc, folder: folder, snapshot: snapshot))
+                    } catch { preview.skipped.append("\(acc.id) · \(folder) — \(error)") }
+                }
+            } catch { preview.skipped.append("\(acc.id) — \(error)") }
+        }
+        try Task.checkCancellation()
+        guard await confirm(preview), preview.total > 0 else { return nil }
+        var failures = [String]()
+        for entry in preview.entries where !entry.snapshot.uids.isEmpty {
+            try Task.checkCancellation()
+            do {
+                _ = try await folderSnapshot(entry.account, entry.folder, approved: entry.snapshot, cleanupOnly: true)
+                log.append(category: "mail", message: "Emptied \(entry.account.id) · \(entry.folder) · \(entry.snapshot.uids.count) messages")
+            } catch { failures.append("\(entry.account.id) · \(entry.folder) — \(error)") }
+        }
+        return failures
+    }
+
+    fileprivate struct FolderSnapshot {
         let validity: Int
         let uids: [Int]
     }
 
     // Release the account lock while the user is deciding. Revalidate under lock before STORE.
     private func folderSnapshot(_ acc: AccountSettings, _ folder: String,
-                                approved: FolderSnapshot?) async throws -> FolderSnapshot {
+                                approved: FolderSnapshot?, cleanupOnly: Bool = false) async throws -> FolderSnapshot {
         await acquire(acc.id)
         defer { release(acc.id) }
         try Task.checkCancellation()
@@ -419,6 +485,12 @@ actor SyncEngine {
               !box.attributes.lowercased().contains("\\noselect"),
               let c = try await client(for: acc) as? IMAPClient else {
             throw AgentLoop.AgentError.simple("Check your IMAP account and sync this folder first.")
+        }
+        if cleanupOnly {
+            let boxes = try await c.listMailboxes()
+            guard boxes.contains(where: { $0.name == folder && Self.cleanupTarget($0, account: acc) }) else {
+                throw AgentLoop.AgentError.simple("Folder role changed. Sync and retry.")
+            }
         }
         let capabilities = try await c.command("CAPABILITY")
         guard capabilities.contains(where: { line in
@@ -599,7 +671,7 @@ actor SyncEngine {
             target = request == "trash" ? trashMailbox(accountID: accountID) : resolveMailbox(accountID: accountID, request: request)
         }
         var localFolder = false
-        if acc.provider == "pop3" && target == nil && (request.lowercased().contains("spam") || request.lowercased().contains("junk")) {
+        if acc.provider == "pop3" && target == nil && (request == spamMailbox(accountID: accountID) || (!exactFolder && ["spam", "junk"].contains(request.lowercased()))) {
             let sp = spamMailbox(accountID: accountID)
             let known = (try? store.mailboxes(accountID: accountID)) ?? []
             localFolder = !known.contains { $0.name == sp }

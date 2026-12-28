@@ -510,7 +510,7 @@ final class MailStore {
         // Secondary key: the arrival date. With uid alone, sorting by the
         // star or the done column degenerated into a date sort (uid order
         // follows arrival), which read as "the star header sorts by date".
-        return " ORDER BY \(expr) \(d), date_epoch \(d), uid \(d)"
+        return " ORDER BY \(expr) \(d), date_epoch \(d), uid \(d), short_id \(d)"
     }
 
     static var now: String {
@@ -729,6 +729,28 @@ final class MailStore {
     // SQLite LIKE treats backslash literally. Match one IMAP flag, not two slashes.
     private static let visible = #"(' ' || COALESCE(flags, '') || ' ') NOT LIKE '% \Deleted %'"#
 
+    func recentMail(accountID: String, mailbox: String, since: Date, limit: Int) throws -> [MailMessage] {
+        let stmt = try db.stmt(Self.msgCols + """
+         WHERE account_id=?1 AND mailbox=?2 AND \(Self.visible)
+           AND (date_epoch >= ?3 OR (date_epoch = 0 AND agent_done_by != 'system' AND first_seen >= ?4))
+         ORDER BY date_epoch DESC, uid DESC LIMIT ?5
+        """)
+        stmt.bindText(accountID, 1).bindText(mailbox, 2).bindInt(Int(since.timeIntervalSince1970), 3)
+            .bindText(ISO8601DateFormatter().string(from: since), 4).bindInt(limit, 5)
+        var rows = [MailMessage]()
+        while stmt.step() { rows.append(hydrate(stmt)) }
+        return rows
+    }
+
+    func recordArrival(account: String, uid: Int) throws {
+        try db.run("""
+        INSERT INTO meta(key,value)
+        SELECT 'arrival.' || short_id, '1' FROM messages WHERE account_id=?1 AND mailbox='INBOX' AND uid=?2
+        UNION ALL SELECT 'counter.new_messages', '1'
+        ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1
+        """) { $0.bindText(account, 1).bindInt(uid, 2) }
+    }
+
     func messages(accountID: String, mailbox: String, includeDeleted: Bool = false,
                   limit: Int = 500, offset: Int = 0,
                   sortKey: String = "date", sortAsc: Bool = false) throws -> [MailMessage] {
@@ -801,9 +823,18 @@ final class MailStore {
         }
     }
 
-    /// Where a search looks (v0.15.0). The UI searches the open folder;
-    /// "search everywhere" (a later sprint) is `.all` — one enum, no rewrite.
+    /// Count all visible physical folders in one pass for the sidebar.
+    func visibleCounts() throws -> [String: [String: Int]] {
+        let s = try db.stmt("SELECT account_id, mailbox, COUNT(*) FROM messages WHERE " + Self.visible + " GROUP BY account_id, mailbox")
+        var counts = [String: [String: Int]]()
+        while s.step() {
+            if let id = s.text(0), let name = s.text(1) { counts[id, default: [:]][name] = Int(s.int64(2)) }
+        }
+        return counts
+    }
+
     enum SearchScope: Equatable {
+        case folders([String: String])
         case folder(accountID: String, mailbox: String)
         case account(accountID: String)
         case all
@@ -811,8 +842,13 @@ final class MailStore {
 
     func search(query: String, scope: SearchScope, limit: Int = 200,
                 sortKey: String = "date", sortAsc: Bool = false) throws -> [MailMessage] {
-        let tokens = Self.searchTokens(query)
-        guard !tokens.isEmpty else { return [] }
+        try list(query: query, scope: scope, limit: limit, sortKey: sortKey, sortAsc: sortAsc)
+    }
+
+    func list(query: String?, scope: SearchScope, limit: Int = -1,
+              sortKey: String = "date", sortAsc: Bool = false) throws -> [MailMessage] {
+        let tokens = Self.searchTokens(query ?? "")
+        guard query == nil || !tokens.isEmpty else { return [] }
         let fields = ["subject", "sender", "sender_name", "\"to\"", "snippet", "body_text"]
         // A word-prefix index cannot safely prefilter arbitrary substrings.
         var clauses = [Self.visible]
@@ -822,6 +858,12 @@ final class MailStore {
             return "?\(values.count)"
         }
         switch scope {
+        case .folders(let paths):
+            guard !paths.isEmpty else { return [] }
+            let pairs = paths.map { account, mailbox in
+                "(account_id = \(bind(account)) AND mailbox = \(bind(mailbox)))"
+            }
+            clauses.append("(" + pairs.joined(separator: " OR ") + ")")
         case .folder(let account, let mailbox):
             clauses.append("account_id = \(bind(account)) AND mailbox = \(bind(mailbox))")
         case .account(let account):

@@ -1,4 +1,4 @@
-// Counts are rendered locally and never sent to a model.
+// Report headers are rendered locally without model inference.
 import Foundation
 
 final class DailyReport {
@@ -21,7 +21,7 @@ final class DailyReport {
     /// for the current period yet (state lives in meta). Weekly periods also
     /// require today to be the configured weekday.
     func isDue() -> Bool {
-        guard settings.settings.notifications.dailyReportEnabled, settings.settings.notifications.enabled || telegram.isConfigured else { return false }
+        guard settings.settings.notifications.dailyReportEnabled else { return false }
         let n = settings.settings.notifications
         let now = Date()
         let weekly = n.reportPeriod == "weekly"
@@ -38,27 +38,57 @@ final class DailyReport {
     /// Count mail since the last report and preserve increments during delivery.
     @discardableResult
     func run(force: Bool = false) async throws -> String {
-        let pairs = ["new_messages", "spam_moved", "important_flagged"].map { ($0, store.counter($0)) }
-        let rendered = "New: \(pairs[0].1) · Spam: \(pairs[1].1) · Attention: \(pairs[2].1)"
+        let db = try DB(path: store.db.path)
+        try db.exec("BEGIN")
+        let pairs = try ["new_messages", "spam_moved", "important_flagged"].map { key in
+            (key, try db.int("SELECT CAST(value AS INTEGER) FROM meta WHERE key=?1") { $0.bindText("counter." + key, 1) })
+        }
+        let query = try db.stmt("SELECT key FROM meta WHERE key GLOB 'arrival.[0-9]*' ORDER BY CAST(substr(key,9) AS INTEGER) DESC")
+        var keys = [String]()
+        var inbox = [String]()
+        let filters = Guardrails(settings: settings)
+        let accounts = Set(settings.settings.accounts.map(\.id))
+        while query.step() {
+            guard let key = query.text(0), let number = Int(key.dropFirst(8)) else { continue }
+            keys.append(key)
+            guard let m = try store.message(shortHex: String(number, radix: 16)),
+                  accounts.contains(m.accountID), m.mailbox == "INBOX" else { continue }
+            inbox.append("\(m.accountID) · " + m.chatListing(filters))
+        }
+        try db.exec("COMMIT")
+        let rendered = "New arrivals: \(pairs[0].1) · Moved to Spam: \(pairs[1].1)"
+        var lines = [rendered, "New mail still in Inbox: \(inbox.count) · ★ Attention"] + inbox
+        if pairs[0].1 > keys.count {
+            lines.append("\(pairs[0].1 - keys.count) earlier arrivals have counts only.")
+        }
         let n = settings.settings.notifications
         let weekly = n.reportPeriod == "weekly"
         let key = periodKey(Date())
         try Task.checkCancellation()
-        let text = rendered
+        let text = lines.joined(separator: "\n")
         let title = weekly ? "Weekly email report" : "Daily email report"
         let local = await notifier.post(id: "report-\(n.reportPeriod)-\(key)", title: title, body: text)
         try Task.checkCancellation()
         var remote = false
         if telegram.isConfigured {
-            remote = await telegram.send("MacEmailAgent \(n.reportPeriod) report (\(key)):\n\(text)")
+            remote = await telegram.sendParts("MacEmailAgent \(n.reportPeriod) report (\(key)):\n\(text)", to: n)
         }
         try Task.checkCancellation()
-        guard remote || local else {
+        let chatOnly = !n.enabled && !telegram.isConfigured
+        guard remote || local || chatOnly else {
             throw AgentLoop.AgentError.simple("No report delivery confirmed. Counts retained. Check Alerts & reports or Telegram.")
         }
-        // One SQLite statement advances the period and subtracts only the
-        // snapshot that was delivered. Arrivals during delivery stay counted.
-        try store.db.run("""
+        // A separate connection keeps this transaction isolated from sync.
+        try db.exec("BEGIN IMMEDIATE")
+        var committed = false
+        defer { if !committed { _ = try? db.exec("ROLLBACK") } }
+        for key in keys {
+            try db.run("DELETE FROM meta WHERE key=?1") { $0.bindText(key, 1) }
+        }
+        try db.run("INSERT INTO chat_messages(role,content,created_at) VALUES ('report',?1,?2)") {
+            $0.bindText(title + "\n" + text, 1).bindText(MailStore.now, 2)
+        }
+        try db.run("""
         INSERT INTO meta(key,value) VALUES ('counter.new_messages',?1), ('counter.spam_moved',?2),
             ('counter.important_flagged',?3), ('report.lastPeriod',?4)
         ON CONFLICT(key) DO UPDATE SET value=CASE WHEN excluded.key='report.lastPeriod'
@@ -66,6 +96,8 @@ final class DailyReport {
         """) { s in
             s.bindInt(pairs[0].1, 1).bindInt(pairs[1].1, 2).bindInt(pairs[2].1, 3).bindText("\(n.reportPeriod):\(key)", 4)
         }
+        try db.exec("COMMIT")
+        committed = true
         log.append(category: "notify", message: "\(title.lowercased())\(force ? " (forced)" : "") sent — \(rendered)")
         return text
     }

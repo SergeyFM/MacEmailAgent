@@ -229,7 +229,10 @@ enum Smoke {
         check("chat answer stored", hist.contains { $0.role == "assistant" && !$0.content.isEmpty },
               "rows=\(hist.count)")
 
-        // 7. Daily report: counts only, sent, counters reset, day marked.
+        // 7. Report lists this period's mail and records a local copy.
+        if let inboxItem = try ctx.store.messages(accountID: acc, mailbox: "INBOX", limit: 1).first {
+            try ctx.store.recordArrival(account: acc, uid: inboxItem.uid)
+        }
         _ = try ctx.tasks.enqueueDailyReport(force: true)
         await ctx.loop.runPass()
         let tgText = ((try? String(contentsOfFile: tgLogPath, encoding: .utf8)) ?? "")
@@ -238,6 +241,9 @@ enum Smoke {
                   tgText.contains(invoice.sender) && tgText.contains(invoice.subject) && tgText.contains("Why:"))
         }
         check("daily report delivered (telegram)", tgText.contains("daily report"))
+        let savedReport = try ctx.store.chatHistory(limit: 1).last
+        check("report mirrored in chat with details", savedReport?.role == "report" && savedReport?.content.contains("New mail still in Inbox") == true && savedReport?.content.contains("#") == true)
+        check("report clears delivered IDs", try ctx.store.db.int("SELECT count(*) FROM meta WHERE key LIKE 'arrival.%'") == 0)
         check("report counters reset", ctx.store.counter("new_messages") == 0)
         check("report.lastPeriod marked", (try ctx.store.meta("report.lastPeriod")) != nil)
 
@@ -800,6 +806,20 @@ enum Smoke {
         check("guardrails: fired rules recorded",
               !grOut.fired.isEmpty && grOut.replacements > 0,
               grOut.fired.joined(separator: ",") + " n=\(grOut.replacements)")
+        check("Japanese learning finds multiple terms without spaces", AdaptiveLearning.learningWords("東京大学の学生向け重要なお知らせです").count >= 2)
+        let japanese = "eオリコ — 【オリコ】今月のお引落日は1月05日です"
+        let prose = String(repeating: "お引落日は2027年1月05日です。", count: 6)
+        check("Japanese header and continuous text preserved", gr.apply(japanese + prose).text == japanese + prose)
+        check("multiple scripts preserved and bidi override removed", gr.apply("Привет مرحبا नमस्ते 你好 Grüße\u{202E}").text == "Привет مرحبا नमस्ते 你好 Grüße")
+        var oldFilters = GuardrailSettings()
+        oldFilters.rules = GuardrailSettings.legacyFilters
+        var custom = oldFilters.rules[1]
+        custom.pattern = "custom"
+        oldFilters.rules.append(custom)
+        let upgraded = try JSONDecoder().decode(GuardrailSettings.self, from: JSONEncoder().encode(oldFilters))
+        check("upgrade stock filters only", Array(upgraded.rules.prefix(2)) == Array(GuardrailSettings.defaultRules().suffix(2)) && upgraded.rules.last == custom)
+        check("language risk is conditional", PromptSettings().languageRisk.contains("English, German, Russian") && PromptSettings().languageRisk.contains("Language alone is insufficient"))
+        check("summary requests translation", AgentChat.briefingInstructions(PromptSettings()).contains("translated subject"))
         let savedGuardrails = ctx.settings.settings.guardrails
         var st = GuardrailSettings()
         st.enabled = false
@@ -908,12 +928,16 @@ enum Smoke {
         check("Mac /check performs exactly one IMAP Inbox examination", try inboxChecks() == beforeLocal + 1)
         let mirrored = try String(contentsOfFile: tgLogPath, encoding: .utf8)
         check("Mac question and answer mirrored once with actual arrival count",
-              mirrored.components(separatedBy: "You (Mac) ⏎ /check ⏎  ⏎ Agent ⏎ " + local.replacingOccurrences(of: "\n", with: " ⏎ ")).count == 2 &&
+              mirrored.components(separatedBy: "You (Mac) ⏎ /check ⏎  ⏎ Agent ⏎ " + Telegram.shortcuts(local).replacingOccurrences(of: "\n", with: " ⏎ ")).count == 2 &&
               local.contains("0 new in Inbox"))
         try ctx.settings.update { $0.notifications.telegramMirrorChat = nil }
         check("chat lists mailbox folders", await ctx.chat.submit("/mailboxes", in: ctx).contains("INBOX"))
         check("disabling mirroring keeps local answers private", try String(contentsOfFile: tgLogPath, encoding: .utf8) == mirrored)
         check("chat sync without timer", await ctx.chat.submit("check email", in: ctx).contains("Sync complete"))
+        check("chat summary ID aliases", ["ec1","#ec1","/ec1","what is ec1 about"].allSatisfy { AgentChat.summaryID($0) == "ec1" })
+        check("multi spam rejects stray words and deduplicates", AgentChat.spamIDs("/spam #1a, /2b 1a") == ["1A","2B"] && AgentChat.spamIDs("/spam 1a and 2b") == nil)
+        check("natural sync report", AgentChat.wantsBriefing("check new messages and give me a report"))
+        check("Telegram uses slash IDs", Telegram.shortcuts("#EC1 ★ Invoice #2211\nAccount · #12 test") == "/EC1 ★ Invoice #2211\nAccount · /12 test")
         check("negated and multi-ID instructions cannot trigger corrections",
               AgentChat.correction("do not spam #12") == nil && AgentChat.correction("spam #12 #13") == nil)
         if let item = try ctx.store.messages(accountID: acc, mailbox: "INBOX", limit: 1).first {
@@ -984,13 +1008,21 @@ enum Smoke {
 
         if let mock = probe.accounts.first(where: { $0.id == acc && $0.host == "127.0.0.1" }),
            let imap = try await ctx.sync.client(for: mock) as? IMAPClient {
-            _ = try await imap.append(mailbox: "INBOX", literal: "Subject: Planning\r\nFrom: Team <team@example.org>\r\n\r\nPlease attend the design review on Friday.\r\n")
+            let stamp = DateFormatter()
+            stamp.locale = Locale(identifier: "en_US_POSIX")
+            stamp.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
+            _ = try await imap.append(mailbox: "INBOX", literal: "Date: \(stamp.string(from: Date()))\r\nSubject: Planning\r\nFrom: Team <team@example.org>\r\n\r\nPlease attend the design review on Friday.\r\n")
+            for index in 1...2 {
+                _ = try await imap.append(mailbox: "INBOX", literal: "Date: \(stamp.string(from: Date()))\r\nSubject: Bulk \(index)\r\nFrom: Offers <offers@example.org>\r\n\r\nOffer \(index)\r\n")
+            }
             let brief = await ctx.chat.submit("what new emails are about?", in: ctx)
             check("briefing uses new arrival body", brief.contains("New Inbox mail") && brief.contains("Friday") && brief.contains("#"), String(brief.prefix(180)))
             check("natural briefing variants", AgentChat.wantsBriefing("what are my new emails about") && AgentChat.wantsBriefing("summarize recent mail") && !AgentChat.wantsBriefing("move new emails"))
             let latest = await ctx.chat.submit("/brief", in: ctx)
-            check("briefing distinguishes cached mail", latest.contains("Latest cached Inbox") && latest.contains("#"))
+            check("briefing distinguishes cached mail", latest.contains("Latest cached Inbox") && latest.contains("Spam") && latest.contains("#"))
             if var test = try ctx.store.messages(accountID: acc, mailbox: "INBOX").first(where: { $0.subject == "Planning" }) {
+                let direct = await ctx.chat.submit("what is \(test.shortHex) about?", in: ctx)
+                check("direct ID summary has local date and content", direct.contains(test.localMailDate) && direct.contains("Friday"))
                 let initial = test.agentDone
                 for folder in ["Trash", "Junk", "Trash"] {
                     try await ctx.moveByUser(test, to: folder, learn: true, shouldWake: { false })
@@ -1001,6 +1033,41 @@ enum Smoke {
                 }
             } else { check("briefing fixture found", false) }
         }
+        let batch = try ctx.store.messages(accountID: acc, mailbox: "INBOX", limit: 2)
+        if batch.count == 2 {
+            let first = batch[0].shortHex, second = batch[1].shortHex
+            let rejected = await ctx.chat.submit("/spam #\(first) FFFFFFFFFFFFFFF", in: ctx)
+            check("validate whole spam list before any move", try rejected.contains("No changes") && ctx.store.message(shortHex: first)?.mailbox == "INBOX")
+            let reply = await ctx.chat.submit("/spam #\(first), /\(second) \(first)", in: ctx)
+            check("bulk spam moves each message once", try reply.components(separatedBy: "Moved to Spam").count == 3 && batch.allSatisfy {
+                try ctx.store.message(shortHex: $0.shortHex)?.mailbox == "Junk"
+            }, reply)
+        } else { check("two bulk spam fixtures available", false) }
+        if let mock = probe.accounts.first(where: { $0.id == acc && $0.host == "127.0.0.1" }),
+           ctx.settings.settings.accounts.allSatisfy({ $0.host == "127.0.0.1" }),
+           let imap = try await ctx.sync.client(for: mock) as? IMAPClient {
+            check("cleanup recognizes separate spam and localized special folders",
+                  ["Junk", "Spam", "Trash"].allSatisfy { SyncEngine.cleanupTarget(IMAPMailbox(name: $0), account: mock) } &&
+                  SyncEngine.cleanupTarget(IMAPMailbox(name: "Papierkorb", attributes: ["\\Trash"]), account: mock))
+            check("cleanup excludes lookalikes and protected roles",
+                  ["Not Junk", "Spam Archive", "Trash Archive", "INBOX", "Sent", "Drafts"].allSatisfy {
+                      !SyncEngine.cleanupTarget(IMAPMailbox(name: $0), account: mock)
+                  } && !SyncEngine.cleanupTarget(IMAPMailbox(name: "Trash", attributes: ["\\Sent"]), account: mock))
+            let sample = "Subject: cleanup test\r\n\r\nfixture\r\n"
+            for name in ["INBOX", "Trash", "Junk"] { _ = try await imap.append(mailbox: name, literal: sample) }
+            let cancelled = try await ctx.sync.clearWasteFolders { _ in false }
+            check("cancel bulk cleanup", cancelled == nil)
+            let result = try await ctx.sync.clearWasteFolders { preview in
+                guard preview.total >= 2, preview.lines.contains(where: { $0.contains("Trash") }),
+                      preview.lines.contains(where: { $0.contains("Junk") }) else { return false }
+                return (try? await imap.append(mailbox: "Trash", literal: sample)) != nil
+            }
+            check("changed Trash skipped in bulk cleanup", result?.count == 1 && result?.first?.contains("Trash") == true, String(describing: result))
+            for name in ["INBOX", "Trash", "Junk"] {
+                let box = try await imap.select(name, examine: true)
+                check("after bulk cleanup · " + name, name == "Junk" ? box.exists == 0 : (name == "Trash" ? box.exists >= 2 : box.exists > 0))
+            }
+        } else { check("mock cleanup account", false) }
         return finish(checks, outPath)
     }
 

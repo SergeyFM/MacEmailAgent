@@ -6,6 +6,24 @@
 
 import AppKit
 
+private final class ChatTranscript: NSTextView {
+    static let band = NSAttributedString.Key("ChatDateBand")
+
+    override func draw(_ dirtyRect: NSRect) {
+        if let layout = layoutManager, let container = textContainer, let storage = textStorage {
+            let origin = textContainerOrigin
+            let visible = layout.glyphRange(forBoundingRect: dirtyRect.offsetBy(dx: -origin.x, dy: -origin.y), in: container)
+            layout.enumerateLineFragments(forGlyphRange: visible) { rect, _, _, glyphs, _ in
+                let index = layout.characterIndexForGlyph(at: glyphs.location)
+                guard index < storage.length, storage.attribute(Self.band, at: index, effectiveRange: nil) != nil else { return }
+                NSColor.controlAccentColor.withAlphaComponent(0.18).setFill()
+                NSRect(x: 0, y: origin.y + rect.minY, width: self.bounds.width, height: rect.height).fill()
+            }
+        }
+        super.draw(dirtyRect)
+    }
+}
+
 final class ChatPanelView: NSView {
     let ctx: AppContext
     /// Invoked by the header X — MainViewController detaches the panel.
@@ -16,6 +34,17 @@ final class ChatPanelView: NSView {
     private var sendButton: NSButton!
     private var pollTimer: Timer?
     private var renderedID: Int64 = 0
+    private var renderedDay = Date.distantPast
+    private var followNext = true
+
+    static func group(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        let age = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        if age == 0 { return "Today · " + date.formatted(date: .complete, time: .omitted) }
+        if age == 1 { return "Yesterday" }
+        if age < 7 { return date.formatted(.dateTime.weekday(.wide).day().month()) }
+        if age < 28 { return age < 14 ? "A week ago" : "\(age / 7) weeks ago" }
+        return date.formatted(.dateTime.month(.wide).year())
+    }
 
     init(ctx: AppContext) {
         self.ctx = ctx
@@ -48,11 +77,11 @@ final class ChatPanelView: NSView {
         closeX.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(closeX)
 
-        transcript = NSTextView()
+        transcript = ChatTranscript()
         transcript.isEditable = false
         transcript.isRichText = true
         transcript.drawsBackground = false
-        transcript.textContainerInset = NSSize(width: 10, height: 10)
+        transcript.textContainerInset = NSSize(width: 2, height: 3)
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = transcript
@@ -87,14 +116,14 @@ final class ChatPanelView: NSView {
             scroll.topAnchor.constraint(equalTo: header.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scroll.bottomAnchor.constraint(equalTo: input.topAnchor, constant: -8),
+            scroll.bottomAnchor.constraint(equalTo: input.topAnchor, constant: -5),
 
             input.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            input.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
-            input.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -8),
+            input.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            input.trailingAnchor.constraint(equalTo: sendButton.leadingAnchor, constant: -5),
 
-            sendButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            sendButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            sendButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            sendButton.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
         ])
         refresh()
     }
@@ -117,6 +146,7 @@ final class ChatPanelView: NSView {
         let text = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         input.stringValue = ""
+        followNext = true
         Task {
             _ = await ctx.chat.submit(text, in: ctx)
             refresh()
@@ -124,27 +154,63 @@ final class ChatPanelView: NSView {
     }
 
     func refresh() {
-        let history = (try? ctx.store.chatHistory(limit: 100)) ?? []
+        let today = Calendar.current.startOfDay(for: Date())
+        guard let latestRow = try? ctx.store.chatHistory(limit: 1).last,
+              latestRow.id != renderedID || renderedDay != today else { return }
+        let history = (try? ctx.store.chatHistory(limit: 500)) ?? []
         let latest = history.last?.id ?? 0
-        guard latest != renderedID else { return }
+        let visible = transcript.visibleRect
+        let follow = followNext || visible.maxY >= transcript.bounds.maxY - 25
+        followNext = false
+        renderedDay = today
         renderedID = latest
         let attributed = NSMutableAttributedString()
         let body = NSMutableParagraphStyle()
-        body.paragraphSpacing = 10
+        body.paragraphSpacing = 1
+        let formatter = ISO8601DateFormatter()
+        let divider = NSMutableParagraphStyle()
+        divider.alignment = .center
+        divider.paragraphSpacingBefore = 3
+        divider.minimumLineHeight = 19
+        divider.paragraphSpacing = 3
+        var lastGroup = ""
         for row in history {
-            let who = row.role == "user" ? "You" : (row.role == "assistant" ? "Agent" : row.role)
+            let time = formatter.date(from: row.createdAt)
+            let group = time.map { Self.group($0, now: today) } ?? "Earlier"
+            if group != lastGroup {
+                lastGroup = group
+                attributed.append(NSAttributedString(string: "  \(group)  \n", attributes: [
+                    .paragraphStyle: divider, .font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+                    .foregroundColor: NSColor.labelColor, ChatTranscript.band: true, .baselineOffset: 2
+                ]))
+            }
+            let start = attributed.length
+            let stamp = time.map { $0.formatted(date: Calendar.current.isDateInToday($0) ? .omitted : .abbreviated, time: .shortened) } ?? ""
+            attributed.append(NSAttributedString(string: stamp + "  ", attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular), .foregroundColor: NSColor.secondaryLabelColor
+            ]))
+            let who = row.role == "user" ? "You" : (row.role == "assistant" ? "Agent" : row.role.capitalized)
             let header = NSAttributedString(string: "\(who)  ", attributes: [
                 .font: NSFont.boldSystemFont(ofSize: 12),
                 .foregroundColor: row.role == "user" ? NSColor.systemBlue : NSColor.systemGreen,
             ])
-            let content = NSAttributedString(string: row.content + "\n", attributes: [
+            let compact = row.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: #"\n(?:[ \t]*\n)+"#, with: "\n", options: .regularExpression)
+            let content = NSAttributedString(string: compact + "\n", attributes: [
                 .font: NSFont.systemFont(ofSize: 13),
                 .paragraphStyle: body,
             ])
             attributed.append(header)
             attributed.append(content)
+            let first = body.mutableCopy() as! NSMutableParagraphStyle
+            first.paragraphSpacingBefore = 3
+            attributed.addAttribute(.paragraphStyle, value: first, range: NSRange(location: start, length: attributed.length - start - content.length + (content.string as NSString).paragraphRange(for: NSRange(location: 0, length: 1)).length))
         }
         transcript.textStorage?.setAttributedString(attributed)
-        transcript.scrollRangeToVisible(NSRange(location: max(0, transcript.string.count - 1), length: 1))
+        if follow {
+            transcript.scrollRangeToVisible(NSRange(location: attributed.length, length: 0))
+        } else {
+            transcript.scroll(visible.origin)
+        }
     }
 }

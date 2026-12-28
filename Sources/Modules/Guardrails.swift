@@ -86,14 +86,22 @@ struct GuardrailSettings: Codable, Equatable {
                                        + "|telegram[^.\\n]{0,24}?(?:message|notify|notification))",
                               replacement: "<telegram-request>"),
             GuardRuleSettings(id: "blob", name: "long opaque tokens",
+                              pattern: #"[A-Za-z0-9_+/=-]{40,}"#, replacement: "<blob>"),
+            GuardRuleSettings(id: "script", name: "direction overrides, hidden separators and pictographs",
+                              pattern: #"[\u061C\u200B\u200E\u200F\u202A-\u202E\u2060-\u206F\uFEFF\p{Extended_Pictographic}]"#,
+                              mode: "strip"),
+        ]
+    }
+
+    static let legacyFilters = [
+            GuardRuleSettings(id: "blob", name: "long opaque tokens",
                               pattern: "\\S{40,}",
                               replacement: "<blob>"),
             GuardRuleSettings(id: "script", name: "non-latin / non-cyrillic symbols",
                               pattern: "[^A-Za-z\\u0400-\\u04FF\\u00C0-\\u024F"
                                        + "0-9\\s.,;:!?\"'`^*()\\[\\]{}<>/\\\\|@#$%&+=~\\-_–—«»“”‘’…]",
                               mode: "strip"),
-        ]
-    }
+    ]
 
     var enabled: Bool = true
     /// Hard cap on the guarded text length; longer snippets are cut with a
@@ -114,6 +122,15 @@ struct GuardrailSettings: Codable, Equatable {
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         maxChars = try c.decodeIfPresent(Int.self, forKey: .maxChars) ?? 4000
         rules = try c.decodeIfPresent([GuardRuleSettings].self, forKey: .rules) ?? GuardrailSettings.defaultRules()
+        // Upgrade only factory rules. Preserve user edits and disabled switches.
+        for i in rules.indices {
+            var original = rules[i]
+            original.enabled = true
+            guard Self.legacyFilters.contains(original),
+                  var upgraded = Self.defaultRules().first(where: { $0.id == original.id }) else { continue }
+            upgraded.enabled = rules[i].enabled
+            rules[i] = upgraded
+        }
     }
 }
 

@@ -3,6 +3,24 @@ import Foundation
 /// One model per mailbox account. Newer observations of the same feature
 /// count more. Never train on a prediction made by the classifier itself.
 struct AdaptiveLearning {
+    // Use macOS word boundaries for scripts where spaces rarely separate words.
+    static func learningWords(_ text: String) -> [String] {
+        let field = String(text.prefix(200)).lowercased()
+        guard field.unicodeScalars.contains(where: {
+            (0x3040...0x30ff).contains($0.value) || (0x3400...0x9fff).contains($0.value)
+                || (0x0e00...0x0eff).contains($0.value) || (0x1780...0x17ff).contains($0.value)
+        }) else {
+            return field.split { !$0.isLetter }.filter { $0.count > 2 }.map(String.init)
+        }
+        var terms: [String] = []
+        field.enumerateSubstrings(in: field.startIndex..., options: .byWords) { word, _, _, _ in
+            if let word, word.count >= 2, word.contains(where: { $0.isLetter }) {
+                terms.append(word)
+            }
+        }
+        return terms
+    }
+
     enum Axis: String, CaseIterable {
         case spam = "Spam", stars = "Stars"
         func label(_ positive: Bool) -> String {
@@ -88,7 +106,7 @@ struct AdaptiveLearning {
         static func terms(_ subject: String, _ snippet: String) -> Set<String> {
             var result = Set<String>()
             for field in [subject, snippet] {
-                let words = field.prefix(200).lowercased().split { !$0.isLetter }.filter { $0.count > 2 }
+                let words = AdaptiveLearning.learningWords(field)
                 for (a, b) in zip(words, words.dropFirst()) { result.insert("\(a) \(b)") }
             }
             return result
@@ -132,8 +150,7 @@ struct AdaptiveLearning {
         let address = sender.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         if !address.isEmpty { result.insert("sender " + address) }
         for (field, text) in [("subject", subject), ("text", snippet)] {
-            let words = String(text.prefix(200)).lowercased().split { !$0.isLetter }
-                .filter { $0.count >= 3 && $0.count <= 30 }.prefix(24).map { String($0) }
+            let words = Array(learningWords(text).filter { $0.count <= 30 }.prefix(24))
             for (a, b) in zip(words, words.dropFirst()) {
                 result.insert("\(field) “\(a) \(b)”")
             }

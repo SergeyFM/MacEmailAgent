@@ -1,4 +1,28 @@
-# MacEmailAgent 0.35.4
+# MacEmailAgent 0.38.0
+
+Manual Trash, Junk and Spam cleanup across IMAP accounts with one server-count preview and confirmation. Each folder is rechecked before deleting its confirmed messages. Changed folders are skipped.
+
+262 smoke checks and 115 AppKit checks passed using local fixtures.
+
+## 0.37.1
+
+Local release with a single header click handler, localized sorting for displayed text and first-row visibility after sorting. Switching to From, To or Subject starts ascending. Folder-specific order is retained.
+
+255 smoke checks and 114 AppKit checks passed.
+
+## 0.37.0
+
+Local release with multilingual filtering, language preferences, translated summaries, improved word boundaries for learning and compact chat date bands. The configured local model translated a Japanese payment notice excerpt and retained its conditional wording.
+
+255 smoke checks and 108 AppKit checks passed. The Apple silicon app is ad-hoc signed and has not been notarized.
+
+## 0.36.0
+
+Local release with chat date dividers, direct mail summaries, Telegram ID commands, batch spam corrections and seven-day Inbox and Spam briefings. Reports include new Inbox listings, Attention stars and spam move counts in Agent chat.
+
+249 smoke checks and 106 AppKit checks passed with local fixtures. Live Telegram delivery was not tested. The Apple silicon app is ad-hoc signed and has not been notarized.
+
+## 0.35.4
 
 Developer · GPT-6 using OpenAI Codex desktop
 

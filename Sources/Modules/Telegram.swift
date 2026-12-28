@@ -23,10 +23,28 @@ final class Telegram {
         return !n.telegramBotToken.isEmpty && !n.telegramChatID.isEmpty
     }
 
+    // Only IDs in app-generated message labels are commands. A number
+    // inside a subject (e.g. Invoice #2211) must remain part of the subject.
+    static func shortcutRanges(_ text: String) -> [NSRange] {
+        let pattern = #"(?m)^(?:Needs attention · [^\n]+? |[^\n·]+? · |Unknown message )?(#[A-Fa-f0-9]{2,16})\b"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { $0.range(at: 1) }
+    }
+
+    static func shortcuts(_ text: String) -> String {
+        let result = NSMutableString(string: text)
+        for id in shortcutRanges(text) {
+            result.replaceCharacters(in: NSRange(location: id.location, length: 1), with: "/")
+        }
+        return result as String
+    }
+
     /// Sends one message; falls back to the outbox when not configured.
     @discardableResult
     func send(_ text: String, replyingTo: NotificationSettings? = nil) async -> Bool {
         let n = settings.settings.notifications
+        let ids = Self.shortcutRanges(text)
+        let text = Self.shortcuts(text)
         guard replyingTo == nil || replyingTo == n, !text.isEmpty else { return false }
         guard !n.telegramBotToken.isEmpty && !n.telegramChatID.isEmpty else {
             appendOutbox(text)
@@ -42,7 +60,13 @@ final class Telegram {
         request.httpMethod = "POST"
         request.timeoutInterval = 10
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: ["chat_id": n.telegramChatID, "text": text, "link_preview_options": ["is_disabled": true]])
+        var payload: [String: Any] = ["chat_id": n.telegramChatID, "text": text, "link_preview_options": ["is_disabled": true]]
+        if !ids.isEmpty {
+            payload["entities"] = ids.prefix(95).map {
+                ["type": "bot_command", "offset": $0.location, "length": $0.length] as [String: Any]
+            }
+        }
+        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         do {
             let (data, response) = try await session.data(for: request)
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
@@ -154,18 +178,31 @@ extension Telegram {
     /// another command. Split long responses without cutting Unicode scalars.
     func deliverChat(_ text: String, to config: NotificationSettings) async {
         guard config.telegramCommandsSince != nil, (Int64(config.telegramChatID) ?? 0) > 0 else { return }
+        _ = await sendParts(text, to: config)
+    }
+
+    func sendParts(_ text: String, to config: NotificationSettings) async -> Bool {
         var part = ""
         var units = 0
-        for scalar in text.unicodeScalars {
-            let width = scalar.utf16.count
-            if units + width > 4000 {
-                guard await send(part, replyingTo: config) else { return }
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            if !part.isEmpty && units + line.utf16.count + 1 > 3900 {
+                guard await send(part, replyingTo: config) else { return false }
                 part = ""
                 units = 0
             }
-            part.unicodeScalars.append(scalar)
-            units += width
+            if !part.isEmpty { part += "\n"; units += 1 }
+            for scalar in line.unicodeScalars {
+                let width = scalar.utf16.count
+                if units + width > 4000 {
+                    guard await send(part, replyingTo: config) else { return false }
+                    part = ""
+                    units = 0
+                }
+                part.unicodeScalars.append(scalar)
+                units += width
+            }
         }
-        if !part.isEmpty { await send(part, replyingTo: config) }
+        guard !part.isEmpty else { return false }
+        return await send(part, replyingTo: config)
     }
 }

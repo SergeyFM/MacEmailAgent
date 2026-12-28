@@ -31,6 +31,25 @@ struct SettingsFlows {
             print(condition ? "PASS" : "FAIL", title)
             if !condition { exit(1) }
         }
+        let referenceDay = Date()
+        for (days, label) in [(0, "Today · " + referenceDay.formatted(date: .complete, time: .omitted)), (1, "Yesterday"), (7, "A week ago"), (21, "3 weeks ago")] {
+            let day = Calendar.current.date(byAdding: .day, value: -days, to: referenceDay)!
+            check(ChatPanelView.group(day, now: referenceDay) == label, "Chat divider " + label)
+        }
+        do {
+            let fixture = try AppContext.make(directory: dir.appendingPathComponent("chat"))
+            try fixture.store.addChatMessage(role: "assistant", content: "こんにちは\n\n\nПривет")
+            let panel = ChatPanelView(ctx: fixture)
+            panel.frame = NSRect(x: 0, y: 0, width: 420, height: 260)
+            panel.layoutSubtreeIfNeeded()
+            panel.refresh()
+            let chat = tree(panel).compactMap { $0 as? NSTextView }.first!
+            check(chat.string.contains("こんにちは\nПривет"), "compact multilingual transcript")
+            check(chat.string.hasPrefix("  Today · ") && chat.textStorage?.attribute(NSAttributedString.Key("ChatDateBand"), at: 0, effectiveRange: nil) != nil, "full date band")
+            if let bitmap = panel.bitmapImageRepForCachingDisplay(in: panel.bounds) {
+                panel.cacheDisplay(in: panel.bounds, to: bitmap)
+            }
+        }
         check(!button("Save").isEnabled, "clean settings")
         button("Add mailbox").performClick(nil)
         check(button("Save").isEnabled && controls(NSSecureTextField.self).count == 1, "new mailbox uses password and hides OAuth")
@@ -117,6 +136,8 @@ struct SettingsFlows {
             var mail = MailMessage(accountID: "test", uid: uid, mailbox: "INBOX", subject: "Example \(uid)", bodyText: "Sample")
             mail.agentDone = uid == 3
             if uid == 2 { mail.flags = ["\\Flagged"] }
+            mail.senderName = [1: "Zulu", 2: "alice", 3: "Mina"][uid]!
+            mail.to = [1: "z@example.org", 2: "a@example.org", 3: "m@example.org"][uid]!
             try ctx.store.upsertMessage(mail)
         }
         check(ctx.sync.trashMailbox(accountID: "test") == nil, "Trash Archive never matches Trash")
@@ -129,6 +150,7 @@ struct SettingsFlows {
         }
         let main = MainViewController(ctx: ctx)
         let root = main.view
+        check(tree(root).compactMap { $0 as? NSButton }.contains { $0.accessibilityLabel() == "Empty Trash & Junk…" && $0.image != nil && $0.action != nil }, "manual cleanup button in mailbox sidebar")
         root.frame = NSRect(x: 0, y: 0, width: 1200, height: 720)
         main.viewDidAppear()
         check(main.folderContextMenu(row: 0) == nil && main.folderContextMenu(row: -1) == nil, "no account or blank space deletion")
@@ -247,6 +269,19 @@ struct SettingsFlows {
             $0.tableColumns.contains { $0.identifier.rawValue == "name" }
         }!
         func sorted(_ title: String) -> Bool { listView.tableColumns.contains { $0.title == title } }
+        func firstUID(_ uid: Int) -> Bool {
+            main.dragItem(forRow: 0)?.string(forType: MainViewController.meaMessage)?.contains("|\(uid)|") == true
+        }
+        main.applySort("from")
+        check(sorted("From ↑") && firstUID(2), "Date to From starts at alice")
+        main.applySort("from")
+        check(sorted("From ↓") && firstUID(1), "second From click starts at Zulu")
+        main.applySort("date")
+        check(sorted("Date ↓"), "return to Date starts newest first")
+        main.applySort("from")
+        check(sorted("From ↑") && firstUID(2), "returning from Date resets From to A–Z")
+        main.applySort("to")
+        check(sorted("To ↑") && firstUID(2), "To starts with first recipient")
         let layout = ctx.settings.settings.uiLayout.tables
         main.applySort("subject")
         main.applySort("subject")
@@ -566,5 +601,8 @@ struct SettingsFlows {
         folderList.selectRowIndexes([inboxRow], byExtendingSelection: false)
         precondition(savedY > 0 && abs(clip.bounds.minY - savedY) < 2, "Inbox scroll offset was lost")
         print("PASS Inbox scroll position restored after visiting Trash")
+        controller.applySort("from")
+        precondition(table.rows(in: table.visibleRect).location == 0, "New sort must show the first row")
+        print("PASS sorting a scrolled folder shows the first row")
     }
 }

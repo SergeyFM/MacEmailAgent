@@ -89,7 +89,7 @@ final class ToolRegistry {
                      let resolved = ctx.sync.resolveMailbox(accountID: accountID, request: mb) ?? mb
                      let msgs = try ctx.store.messages(accountID: accountID, mailbox: resolved, limit: limit)
                      guard !msgs.isEmpty else { return ToolResult(ok: true, summary: "no messages in \(resolved)") }
-                     let lines = msgs.map { "#\($0.shortHex) uid \($0.uid): \($0.subject.isEmpty ? "(no subject)" : $0.subject) — \($0.senderName.isEmpty ? $0.sender : $0.senderName) [\($0.mailbox)]\($0.isFlagged ? " ⭐" : "")" }
+                     let lines = msgs.map { "#\($0.shortHex) uid \($0.uid) · \($0.localMailDate): \($0.subject.isEmpty ? "(no subject)" : $0.subject) — \($0.senderName.isEmpty ? $0.sender : $0.senderName) [\($0.mailbox)]\($0.isFlagged ? " ⭐" : "")" }
                      return ToolResult(ok: true, summary: lines.joined(separator: "\n"))
                  })
 
@@ -101,7 +101,7 @@ final class ToolRegistry {
                            let m = try ctx.store.message(shortHex: hex), m.accountID == accountID else {
                          return ToolResult(ok: false, summary: "Unknown short ID for this account")
                      }
-                     var s = "#\(m.shortHex) uid \(m.uid) in \(m.mailbox)\nFrom: \(m.senderName) <\(m.sender)>\nDate: \(m.date)\nSubject: \(m.subject)\nFlags: \(m.flags.joined(separator: " "))\nAttachments: \(m.hasAttachments ? m.attachmentsJSON : "none")\nSnippet: \(m.snippet)"
+                     var s = "#\(m.shortHex) uid \(m.uid) in \(m.mailbox)\nFrom: \(m.senderName) <\(m.sender)>\nDate: \(m.localMailDate)\nSubject: \(m.subject)\nFlags: \(m.flags.joined(separator: " "))\nAttachments: \(m.hasAttachments ? m.attachmentsJSON : "none")\nSnippet: \(m.snippet)"
                      if !m.bodyText.isEmpty { s += "\nBody (first 800 chars):\n" + String(m.bodyText.prefix(800)) }
                      return ToolResult(ok: true, summary: s)
                  })
