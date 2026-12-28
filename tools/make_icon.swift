@@ -15,10 +15,6 @@ for pixels in [16, 32, 64, 128, 256, 512, 1024] {
         let suffix = points == pixels ? "" : "@2x"
         targets.append(set.appendingPathComponent("icon_\(points)x\(points)\(suffix).png"))
     }
-    if pixels >= 256 {
-        let name = pixels == 256 ? "favicon" : "logo"
-        targets.append(out.appendingPathComponent("\(name)-\(pixels).png"))
-    }
     let resize = Process()
     resize.executableURL = URL(fileURLWithPath: "/usr/bin/sips")
     resize.arguments = ["-Z", String(pixels), source.path, "--out", targets[0].path]

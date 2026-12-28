@@ -628,16 +628,16 @@ enum Smoke {
         }
 
         // 20 — preview rendering for the non-text paths (v0.9.0 sprint).
-        let logoPng = "img/logo-512.png"   // smoke runs with cwd = repo root
+        let logoPng = "img/appicon.iconset/icon_512x512.png"   // smoke runs with cwd = repo root
         if FileManager.default.fileExists(atPath: logoPng) {
             if case .image(let img)? = AttachmentPreview.content(for: logoPng),
                img.size.width > 0 {
-                check("preview: image renders", true, "logo-512.png → NSImage \(Int(img.size.width))px")
+                check("preview: image renders", true, "appicon.iconset/icon_512x512.png → NSImage \(Int(img.size.width))px")
             } else {
-                check("preview: image renders", false, "logo-512.png did not yield an NSImage")
+                check("preview: image renders", false, "appicon.iconset/icon_512x512.png did not yield an NSImage")
             }
         } else {
-            check("preview: image renders", false, "img/logo-512.png missing")
+            check("preview: image renders", false, "img/appicon.iconset/icon_512x512.png missing")
         }
         // PDF: build a one-page document in memory, write it, preview it.
         let pdfURL = URL(fileURLWithPath: settingsPath).deletingLastPathComponent().appendingPathComponent("mea-smoke-preview.pdf")
@@ -845,7 +845,7 @@ enum Smoke {
               "got=\(qSubj)")
         let bSubj = IMAPClient.decodeWords("=?utf-8?B?0JLRgdGC0YDQtdGH0LA=?=")
         check("decodeWords: B encoding unchanged", bSubj == "Встреча", "got=\(bSubj)")
-        // View modes: scripts die everywhere but full web; remote pictures
+        // View modes: scripts are disabled in all modes; remote pictures
         // die in htmlLocal; text mode is plain.
         let risky = #"<p>hi</p><script>evil()</script><img src="http://x/y.png"><style>b{}</style><a href='javascript:x()'>l</a>"#
         let mFull = ReadingPane.sanitize(risky, mode: .fullWeb)
@@ -1018,6 +1018,14 @@ enum Smoke {
             let brief = await ctx.chat.submit("what new emails are about?", in: ctx)
             check("briefing uses new arrival body", brief.contains("New Inbox mail") && brief.contains("Friday") && brief.contains("#"), String(brief.prefix(180)))
             check("natural briefing variants", AgentChat.wantsBriefing("what are my new emails about") && AgentChat.wantsBriefing("summarize recent mail") && !AgentChat.wantsBriefing("move new emails"))
+            let today = await ctx.chat.submit("what emails today", in: ctx)
+            check("today chat lists today's messages", today.hasPrefix("Today ·") && today.contains("Bulk 1"))
+            let day = Calendar.current.dateInterval(of: .day, for: Date())!
+            for (index, date) in [day.start.addingTimeInterval(-1), day.start, day.end.addingTimeInterval(-1), day.end].enumerated() {
+                try ctx.store.upsertMessage(MailMessage(accountID: "dayProbe", uid: index + 1, mailbox: "INBOX", date: ISO8601DateFormatter().string(from: date)))
+            }
+            let dated = try ctx.store.mailOnDay(accountID: "dayProbe", mailbox: "INBOX", day: day, limit: 5)
+            check("local day includes midnight and excludes adjacent dates", dated.map { $0.uid } == [3, 2])
             let latest = await ctx.chat.submit("/brief", in: ctx)
             check("briefing distinguishes cached mail", latest.contains("Latest cached Inbox") && latest.contains("Spam") && latest.contains("#"))
             if var test = try ctx.store.messages(accountID: acc, mailbox: "INBOX").first(where: { $0.subject == "Planning" }) {

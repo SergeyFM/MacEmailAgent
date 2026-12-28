@@ -7,6 +7,7 @@ Usage: python3 tools/readme_html.py [input.md] [output.html]
 Defaults: README.md -> README.html
 """
 import base64
+import html as html_utils
 import mimetypes
 import pathlib
 import re
@@ -15,29 +16,38 @@ import sys
 import markdown
 
 CSS = """
-:root { color-scheme: light dark; }
-body { font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-       max-width: 880px; margin: 0 auto; padding: 32px 20px 64px;
-       color: #1d1d1f; background: #fff; }
-@media (prefers-color-scheme: dark) { body { color: #e8e8ed; background: #161617; }
-  a { color: #6cb2ff; } th, td { border-color: #3a3a3c !important; }
-  tr:nth-child(2n) td { background: #1f1f21; } code { background: #2a2a2c; }
-  pre code { background: none; } blockquote { color: #a1a1a6; } hr { border-color: #3a3a3c; } }
-h1, h2, h3 { line-height: 1.25; }
-h1 { font-size: 1.9em; margin-top: 0.2em; }
-h2 { border-bottom: 1px solid #d2d2d7; padding-bottom: 0.25em; margin-top: 1.8em; }
-a { color: #0066cc; text-decoration: none; }
-a:hover { text-decoration: underline; }
-img { max-width: 100%; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.25); margin: 8px 0; }
-code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: #f0f0f2; padding: 1px 5px; border-radius: 4px; }
-pre { background: #f6f6f8; padding: 12px 14px; border-radius: 8px; overflow-x: auto; }
-pre code { background: none; padding: 0; }
-table { border-collapse: collapse; margin: 12px 0; width: 100%; font-size: 14px; }
-th, td { border: 1px solid #d2d2d7; padding: 6px 10px; text-align: left; vertical-align: top; }
-tr:nth-child(2n) td { background: #fafafa; }
-blockquote { margin: 0; padding-left: 14px; border-left: 3px solid #d2d2d7; color: #555; }
-hr { border: none; border-top: 1px solid #d2d2d7; margin: 2em 0; }
-li { margin: 2px 0; }
+:root { color-scheme: light dark; --paper:#fff; --ink:#192443; --heading:#06183a;
+        --accent:#124ec3; --rule:#d6dfea; --tint:#f3f6fc; --stripe:#f9faff; }
+@media (prefers-color-scheme: dark) {
+  :root { --paper:#101624; --ink:#dce4f6; --heading:#fff; --accent:#97bfff;
+          --rule:#35415d; --tint:#1f2b41; --stripe:#161e30; }
+}
+body { font: 16px/1.58 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+       max-width: 880px; margin:auto; padding: 32px 5% 64px; color:var(--ink);
+       background:var(--paper); overflow-wrap:anywhere; }
+h1,h2,h3 { color:var(--heading); line-height:1.18; letter-spacing:-.025em; scroll-margin-top:1em; }
+h1 { font-size:clamp(2rem,5vw,3rem); margin:0 0 .25em; }
+h1 + p { font-size:1.15em; margin:.5em 0; }
+h2 { font-size:1.7em; margin:1.8em 0 .75em; padding-top:.9em; border-top:1px solid var(--rule); }
+h3 { font-size:1.23em; margin:1.6em 0 .5em; }
+a { color:var(--accent); text-underline-offset:.18em; }
+img { display:block; width:100%; height:auto; border-radius:12px; margin:1.3em 0; }
+code { font: .9em/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+       background:var(--tint); padding:2px 5px; border-radius:4px; }
+pre { background:var(--tint); padding:1em; border-radius:10px; overflow:auto; }
+pre code { background:none; padding:0; }
+table { border-collapse:collapse; margin:1em 0; width:100%; font-size:.94em; }
+th,td { border-bottom:1px solid var(--rule); padding:.65em .8em; text-align:left; vertical-align:top; }
+th { background:var(--tint); }
+td:first-child { width:34%; }
+tr:nth-child(even) td { background:var(--stripe); }
+ol,ul { padding-left:1.4em; }
+li { margin:.48em 0; }
+li::marker { color:var(--accent); font-weight:700; }
+@media (max-width:560px) {
+  body { padding-top:20px; font-size:15px; }
+  th,td { padding:.5em .35em; }
+}
 """
 
 
@@ -65,9 +75,17 @@ def main() -> int:
     text = src.read_text(encoding="utf-8")
     body = markdown.markdown(
         text,
-        extensions=["tables", "fenced_code", "sane_lists", "attr_list"],
+        extensions=["tables", "fenced_code", "sane_lists", "attr_list", "toc"],
     )
     body = embed_images(body, src.resolve().parent)
+    skill = "skills/macemailagent-setup/SKILL.md"
+    if f'href="{skill}"' in body:
+        instructions = html_utils.escape((src.resolve().parent / skill).read_text(encoding="utf-8"))
+        body = body.replace(f'href="{skill}"', 'href="#setup-skill"')
+        body = body.replace('<h2 id="setup-skill">Setup skill</h2>',
+                            '<h2 id="setup-skill">Setup skill</h2>'
+                            '<details><summary>Show instructions to copy into your agent</summary>'
+                            f'<pre style="white-space:pre-wrap">{instructions}</pre></details>')
     html = (
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"

@@ -15,12 +15,15 @@ build/purpose-test "$MODEL_ID"
 
 ```sh
 build/MacEmailAgent.app/Contents/MacOS/MacEmailAgent --selftest
+bash tests/settings-cli.sh
 bash tools/run-smoke.sh
 ```
 
-The self-test checks initialization. Smoke starts loopback IMAP, POP3, OAuth, model and Telegram services on ports 19930–19932 and 19935–19936. It prints a JSON result path in a fresh temporary directory. MacEmailAgent does not send email. Run one suite at a time. Each run uses its own log, fixture and results directory. The test refuses occupied ports. It checks queue retries, scoped moves and feedback, stable IDs, Unicode search, attachment isolation, outage alerts and failed reporting. The Telegram mock replays updates and mixes owner requests with group, stale, forwarded and unauthorized messages. The suite counts IMAP Inbox examinations for literal /check requests from both chat inputs, verifies the arrival count, checks bidirectional mirroring and opt-out, then exercises mailbox counts, manual processing with the timer off, starring, unstarring and both directions of spam moves.
+The self-test checks initialization. The CLI test uses a temporary profile to check read-only validation, rejection of duplicate IDs, replacement, backup contents and private file permissions. Smoke starts loopback IMAP, POP3, OAuth, model and Telegram services on ports 19930–19932 and 19935–19936. It prints a JSON result path in a fresh temporary directory. MacEmailAgent does not send email. Run one suite at a time. Each run uses its own log, fixture and results directory. The test refuses occupied ports. It checks queue retries, scoped moves and feedback, stable IDs, Unicode search, attachment isolation, outage alerts and failed reporting. The Telegram mock replays updates and mixes owner requests with group, stale, forwarded and unauthorized messages. The suite counts IMAP Inbox examinations for literal /check requests from both chat inputs, verifies the arrival count, checks bidirectional mirroring and opt-out, then exercises mailbox counts, manual processing with the timer off, starring, unstarring and both directions of spam moves.
 
 ## Settings and mail reader checks
+
+Run `python3 tests/reading-modes.py` from the repository root in a macOS GUI session. It uses a temporary loopback HTTP server to record requests while one WebKit view switches between all four modes. It checks offline blocking independently of markup cleanup, embedded data images, HTML-only text extraction and remote resource requests.
 
 Run `bash tests/settings-flows.sh` with Qwen4 Splash listed on the default oMLX server. The test drives AppKit controls in a private settings directory. It queries the real local model list and uses temporary IMAP, model and Telegram mocks on ports 29930, 29931 and 29932. It verifies selection, persistence, draft handling and no Telegram sends during setup. A separate animation test uses mock services to check that the Sync button, Agent Chat and Telegram each show rotating toolbar frames during manual sync and restore the message count afterward. It also drives the main controller with a synthetic mailbox to exercise Trash discovery, combined filters, selection removal, the history action, live flag changes and multi-row drag identity. A windowless mouse-down checks that a drag starts with the entire selection. Two-message menu tests check Attention star feedback, animation, completion counts and separate lessons for moves to and from Spam. It sends no system-wide clicks or keystrokes.
 
@@ -55,7 +58,7 @@ Use synthetic mail for actions that change a mailbox. Check notification deliver
 
 ## Address columns and distribution
 
-The settings flow checks the saved column order, quoted recipient names, multiple addresses, both switches and persistence. Smoke checks standard IMAP envelopes, summary generation, move learning boundaries and scoped permanent deletion in the mock mailbox. To reproduce the two documentation screenshots run `bash tests/guide.sh` with Screen Recording access. This opens a temporary demo containing only synthetic messages.
+The settings flow checks the saved column order, quoted recipient names, multiple addresses, both switches and persistence. Smoke checks standard IMAP envelopes, summary generation, move learning boundaries and scoped permanent deletion in the mock mailbox. To reproduce the four documentation screenshots run `bash tests/guide.sh` with Screen Recording access. This opens a temporary demo containing only synthetic messages.
 
 Run `python3 tools/release.py` after rebuilding and regenerating the HTML. The packaging check verifies the extracted signature, ZIP layout, executable permissions and embedded guide images. The repository excludes captured personal screens, caches and test results.
 

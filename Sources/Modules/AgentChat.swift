@@ -98,6 +98,7 @@ actor AgentChat {
     }
 
     static let help = """
+    /today — sync and list today’s Inbox and Spam by local message date
     /brief — summarize the last seven days by Inbox and Spam
     EC1, #EC1 or /EC1 — summarize one email
     /new — latest cached Inbox mail and pending counts
@@ -127,6 +128,39 @@ actor AgentChat {
             return (s.substring(with: match.range(at: 1 + index)), id)
         }
         return nil
+    }
+
+    static func wantsToday(_ command: String) -> Bool {
+        if command == "/today" { return true }
+        let mail = #"(?:my |the )?(?:new )?(?:e-?mails?|mail|messages?)"#
+        let prefix = #"^(?:(?:what|which)(?: are| is|'s)? |(?:show|list|check|get)(?: me)? (?:all )?)?"#
+        let today = #"(?:(?:from |for )?today|today's)"#
+        let pattern = prefix + "(?:" + mail + #" (?:(?:did i (?:get|receive)|have i received|arrived|came in) )?"# + today + "|" + today + " " + mail + ")$"
+        return command.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private func todayListing(_ ctx: AppContext, accounts: [AccountSettings], day: DateInterval) async throws -> String {
+        let sync = await ctx.loop.receiveWithResult()
+        guard !sync.stopped else { return sync.summary }
+        var sections = ["Today · " + day.start.formatted(date: .complete, time: .omitted)]
+        if sync.busy || !sync.failures.isEmpty {
+            sections.append(sync.summary + " Showing cached mail.")
+        }
+        let limit = 50
+        let headerCount = sections.count
+        for account in accounts {
+            for box in ["INBOX", ctx.sync.spamMailbox(accountID: account.id)] {
+                let rows = try ctx.store.mailOnDay(accountID: account.id, mailbox: box, day: day, limit: limit + 1)
+                guard !rows.isEmpty else { continue }
+                let count = rows.count > limit ? "latest \(limit) shown" : String(rows.count)
+                let lines = rows.prefix(limit).map { $0.chatListing(ctx.guardrails) }
+                sections.append("\(account.id) · \(box) · \(count)\n" + lines.joined(separator: "\n"))
+            }
+        }
+        if sections.count == headerCount {
+            sections.append("No messages dated today in Inbox or Spam.")
+        }
+        return sections.joined(separator: "\n\n")
     }
 
     static func wantsBriefing(_ command: String) -> Bool {
@@ -224,6 +258,9 @@ actor AgentChat {
             return "\(state) · timer \(ctx.settings.settings.llm.autoRun ? "on" : "off") · \(ctx.tasks.queuedCount()) queued\n\(last)"
         }
         guard !accounts.isEmpty else { return "No mailboxes configured." }
+        if Self.wantsToday(command), let day = Calendar.current.dateInterval(of: .day, for: Date()) {
+            return try await todayListing(ctx, accounts: accounts, day: day)
+        }
         if Self.wantsBriefing(command) { return try await briefing(ctx, accounts: accounts) }
         if let id = Self.summaryID(command) {
             guard let m = try ctx.store.message(shortHex: id), accounts.contains(where: { $0.id == m.accountID }) else {

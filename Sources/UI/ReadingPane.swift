@@ -4,11 +4,11 @@
 // HTML without network / text), a To: header line, and a wider set of
 // stripped elements so the pane cannot run scripts or reach out further.
 
-import AppKit
+import WebKit
 
 /// How the reading pane renders one message (v0.20.0, toolbar popup).
 enum ReadingViewMode: String, CaseIterable {
-    /// As authored: scripts, iframes and remote resources all live.
+    /// Also allow audio and video. Scripts and frames remain disabled.
     case fullWeb
     /// HTML with pictures, fonts and CSS; no scripts, no other embeds.
     case htmlMedia
@@ -26,6 +26,17 @@ enum ReadingViewMode: String, CaseIterable {
         }
     }
 
+    var allowsRemote: Bool { self == .htmlMedia || self == .fullWeb }
+
+    var explanation: String {
+        switch self {
+        case .fullWeb: return "Loads remote images, styles, fonts, audio and video. Senders may detect opens. Scripts and frames stay off."
+        case .htmlMedia: return "Loads remote images, fonts and styles. Senders may detect opens."
+        case .htmlLocal: return "Displays HTML and embedded data images. Blocks remote content. Clicked links open externally."
+        case .text: return "Plain text only. Extracts text from HTML when needed."
+        }
+    }
+
     static func parse(_ raw: String) -> ReadingViewMode {
         ReadingViewMode(rawValue: raw) ?? .htmlLocal
     }
@@ -36,21 +47,24 @@ enum ReadingPane {
     /// Full HTML document for one message: header block + body in the
     /// selected view mode.
     static func html(for m: MailMessage, mode: ReadingViewMode = .htmlLocal) -> String {
-        let policy = mode == .htmlLocal || mode == .text
-            ? "default-src 'none'; img-src data: cid:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
-            : "default-src 'none'; img-src data: cid: https: http:; font-src data: https: http:; style-src 'unsafe-inline' https: http:; base-uri 'none'; form-action 'none'"
+        let remote = mode.allowsRemote ? " https: http:" : ""
+        var policy = "default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'\(remote)"
+        if mode != .text { policy += "; img-src data: cid:\(remote); font-src data:\(remote)" }
+        if mode == .fullWeb { policy += "; media-src data: https: http:" }
+
         let header = headerHTML(m)
         let body: String
-        switch mode {
-        case .text:
-            body = "<pre>\(escape(m.bodyText.isEmpty ? "(no body)" : m.bodyText))</pre>"
-        case .htmlLocal:
-            body = bodyHTML(m, network: false)
-        default:
-            body = bodyHTML(m, network: true)
+        if mode == .text || m.bodyHTML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            var text = m.bodyText
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                text = plainText(m.bodyHTML)
+            }
+            body = "<pre>\(escape(text.isEmpty ? "(no body)" : text))</pre>"
+        } else {
+            body = sanitize(m.bodyHTML, mode: mode)
         }
         return """
-        <!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="\(policy)"><style>
+        <!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="\(policy)"><meta http-equiv="x-dns-prefetch-control" content="off"><style>
         body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,sans-serif;
              font-size:14px;line-height:1.58;padding:18px 20px;margin:0;
              word-wrap:break-word;overflow-wrap:break-word}
@@ -82,13 +96,14 @@ enum ReadingPane {
         """
     }
 
-    /// Sanitized body for one mode: `network` false drops remote pictures
-    /// (and anything else that would need a request).
-    private static func bodyHTML(_ m: MailMessage, network: Bool) -> String {
-        guard !m.bodyHTML.isEmpty else {
-            return "<pre>\(escape(m.bodyText.isEmpty ? "(no body)" : m.bodyText))</pre>"
-        }
-        return sanitize(m.bodyHTML, mode: network ? .htmlMedia : .htmlLocal)
+    // Parse locally without a web view or external entity resolution.
+    private static func plainText(_ html: String) -> String {
+        guard !html.isEmpty else { return "" }
+        let source = removing(sanitize(html, mode: .htmlLocal), #"(?is)<style\b[^>]*>.*?</style\s*>"#)
+        let document = try? XMLDocument(xmlString: "<html><body>\(source)</body></html>",
+                                        options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever])
+        return (document?.rootElement()?.stringValue ?? removing(source, "<[^>]*>"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Dovecot echoes the Date header verbatim and some messages carry
@@ -112,11 +127,11 @@ enum ReadingPane {
         return raw
     }
 
-    /// Strips dangerous/annoying markup; caps the document size. The pane is
-    /// a document viewer, not a browser: scripts never run, forms never
-    /// submit, and only the tags below survive.
+    /// Best-effort cleanup for display. WebKit settings, CSP and the request
+    /// blocker enforce restrictions independently of markup cleanup.
     static func sanitize(_ html: String, mode: ReadingViewMode = .htmlLocal) -> String {
-        var s = html
+        let truncated = html.utf16.count > 400_000
+        var s = truncated ? String(html.prefix(200_000)) : html
         // Removed in every mode: embeds that execute or reach outside the
         // document, handler attributes, script URLs.
         var patterns: [String] = [
@@ -125,12 +140,16 @@ enum ReadingPane {
             #"(?is)</html\s*>"#,
             #"(?is)<body[^>]*>"#,
             #"(?is)</body\s*>"#,
-            #"(?is)<head[^>]*>.*?</head>"#,
+            #"(?is)</?head\b[^>]*>"#,
+            #"(?is)<title\b[^>]*>.*?</title\s*>"#,
+            #"(?is)<script\b[^>]*>.*?</script\s*>"#,
+            #"(?is)<iframe\b[^>]*>.*?</iframe\s*>"#,
+            #"(?is)</?(?:iframe|script|frame|frameset|embed)\b[^>]*>"#,
+            #"(?i)\s(?:ping|attributionsrc)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#,
             #"(?is)<noscript[^>]*>.*?</noscript>"#,
-            #"(?i)<link[^>]*>"#,
+            #"(?i)<link\b(?![^>]*\srel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet\b))[^>]*>"#,
             #"(?i)<meta[^>]*>"#,
             #"(?is)<object[^>]*>.*?</object>"#,
-            #"(?is)<embed[^>]*>.*?</embed>"#,
             #"(?is)<applet[^>]*>.*?</applet>"#,
             #"(?i)<base[^>]*>"#,
             #"(?i)<form[^>]*>"#,
@@ -146,33 +165,23 @@ enum ReadingPane {
             #"(?i)\ssrc\s*=\s*"javascript:[^"]*""#,
             #"(?i)\ssrc\s*=\s*'javascript:[^']*'"#,
         ]
-        switch mode {
-        case .fullWeb:
-            patterns += [#"(?is)<script[^>]*>.*?</script>"#]
-        case .htmlMedia:
-            // Pictures, fonts and CSS survive; scripts and frames do not.
+        if mode != .fullWeb {
+            patterns += [#"(?is)<(audio|video)\b[^>]*>.*?</\1\s*>"#,
+                         #"(?i)</?(?:audio|video|track)\b[^>]*>"#]
+        }
+        if !mode.allowsRemote {
+            // Keep data images. CSP and the WebKit rule enforce the network
+            // boundary even for malformed markup, CSS and encoded URLs.
             patterns += [
-                #"(?is)<script[^>]*>.*?</script>"#,
-                #"(?is)<iframe[^>]*>.*?</iframe>"#,
+                #"(?i)<(?:link|source)\b[^>]*>"#,
+                #"(?i)\s(?:srcset|background)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)"#,
+                #"(?i)<img\b(?![^>]*\ssrc\s*=\s*["']?data:image/)[^>]*>"#,
             ]
-        case .htmlLocal:
-            // No network: remote pictures and backgrounds drop out, local
-            // CSS stays.
-            patterns += [
-                #"(?is)<script[^>]*>.*?</script>"#,
-                #"(?is)<iframe[^>]*>.*?</iframe>"#,
-                #"(?i)<img[^>]*>"#,
-                #"(?i)\sbackground\s*=\s*"[^"]*""#,
-                #"(?i)\sbackground\s*=\s*'[^']*'"#,
-                #"(?i)url\(\s*'?https?://[^)]*\)"#,
-            ]
-        case .text:
-            break
         }
         for pattern in patterns {
             s = removing(s, pattern)
         }
-        if s.utf16.count > 400_000 { s = String(s.prefix(200_000)) + "\n<p><em>…truncated</em></p>" }
+        if truncated { s += "\n<p><em>…truncated</em></p>" }
         return s
     }
 
@@ -186,5 +195,33 @@ enum ReadingPane {
         s.replacingOccurrences(of: "&", with: "&amp;")
          .replacingOccurrences(of: "<", with: "&lt;")
          .replacingOccurrences(of: ">", with: "&gt;")
+    }
+}
+@MainActor
+final class ReadingNetworkPolicy {
+    private var blocker: WKContentRuleList?
+
+    static func configuration() -> WKWebViewConfiguration {
+        let config = WKWebViewConfiguration()
+        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        config.websiteDataStore = .nonPersistent()
+        config.mediaTypesRequiringUserActionForPlayback = .all
+        return config
+    }
+
+    func apply(_ mode: ReadingViewMode, to view: WKWebView) async throws {
+        if !mode.allowsRemote && blocker == nil {
+            let rules = #"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}}]"#
+            blocker = try await WKContentRuleListStore.default().compileContentRuleList(
+                forIdentifier: "ReadingPaneOffline", encodedContentRuleList: rules)
+        }
+        try Task.checkCancellation()
+        let controller = view.configuration.userContentController
+        if let blocker {
+            controller.remove(blocker)
+            if !mode.allowsRemote { controller.add(blocker) }
+        } else if !mode.allowsRemote {
+            throw URLError(.cannotLoadFromNetwork)
+        }
     }
 }

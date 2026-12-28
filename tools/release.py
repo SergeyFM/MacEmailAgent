@@ -41,7 +41,7 @@ assert sample["accounts"] == [] and not sample["tlsIgnoreCertErrors"]
 assert sample["llm"]["autoRun"] is False
 assert (app / "Contents/Resources/settings-example.json").read_bytes() == template.read_bytes()
 skill = root / "skills/macemailagent-setup"
-files = [skill / "SKILL.md", skill / "agents/openai.yaml"]
+files = [skill / "SKILL.md"]
 assert "name: macemailagent-setup" in files[0].read_text()
 assert "TODO" not in files[0].read_text()
 with tempfile.TemporaryDirectory(dir=target.parent) as temp:

@@ -11,9 +11,11 @@ import AppKit
         let ctx = try AppContext.make(directory: dir)
         try ctx.settings.update {
             $0.accounts = [AccountSettings(id: "Studio", host: "imap.example.org", username: "team@example.org")]
+            $0.accounts.append(AccountSettings(id: "Home", host: "imap.example.org", username: "home@example.org"))
+            $0.uiLayout.unifiedMailboxes = false
             $0.uiLayout.columnWidth1 = 212
             $0.uiLayout.columnWidth2 = 725
-            $0.readingViewMode = "text"
+            $0.readingViewMode = "htmlLocal"
             $0.llm.autoRun = false
         }
         let rows = [("Mina Park","Launch checklist"),("Design team","Updated colour palette"),("Jules West","Studio keys"),("City Library","Book pickup reminder"),("Mika Chen","Revised print estimate"),("Alex Morgan","Thursday workshop"),("Studio Notes","September digest"),("Casey Lee","Proofs ready for review"),("North Books","Order confirmed"),("Facilities","New bike storage"),("Drew Gray","Agenda for Monday"),("Team Atlas","Research notes")]
@@ -26,6 +28,8 @@ import AppKit
             m.agentDone = i != 1 && i != 2
             try ctx.store.upsertMessage(m)
         }
+        try ctx.store.upsertMailbox(accountID: "Home", name: "INBOX", attributes: "", uidvalidity: 1, lastUID: 1)
+        try ctx.store.upsertMessage(MailMessage(accountID: "Home", uid: 1, mailbox: "INBOX", subject: "Piano lesson", sender: "music@example.org", senderName: "Rose Hill", to: "home@example.org", date: "Thu, 17 Sep 2026 16:40:00 +0000", bodyText: "Our lesson starts at 5 on Friday."))
         try ctx.store.addChatMessage(role: "user", content: "What are my new emails about?")
         try ctx.store.addChatMessage(role: "assistant", content: "#10 Mina needs your approval on the catalogue proofs by Thursday at noon.\n#11 The design team shared a revised palette.\n#12 Jules has an update on the studio keys.")
         let window = NSWindow(contentRect: NSRect(x:0,y:0,width:1340,height:760), styleMask: [.titled,.resizable,.closable,.miniaturizable], backing:.buffered,defer:false)
@@ -48,6 +52,10 @@ import AppKit
         try await Task.sleep(nanoseconds: 600_000_000)
         main.toggleChatPanelFromMenu()
         try await shot("mail")
+        let mode = tree(main.view).compactMap { $0 as? NSSegmentedControl }.first!
+        mode.selectedSegment = 1
+        mode.sendAction(mode.action, to: mode.target)
+        try await shot("unified")
         let settings = SettingsPaneController(ctx:ctx)
         window.toolbar = nil
         window.title = "Settings"
@@ -56,6 +64,8 @@ import AppKit
         func tree(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(tree) }
         tree(settings.view).compactMap { $0 as? NSTableView }.first?.selectRowIndexes([1],byExtendingSelection:false)
         try await shot("models")
+        tree(settings.view).compactMap { $0 as? NSTableView }.first?.selectRowIndexes([3],byExtendingSelection:false)
+        try await shot("agents")
         window.orderOut(nil)
     }
 }

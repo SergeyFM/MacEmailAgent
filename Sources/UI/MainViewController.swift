@@ -452,6 +452,7 @@ final class MainViewController: NSViewController {
     private var sortKey = "date"
     private var sortAsc = false
     private var webView: WKWebView!
+    private let readingPolicy = ReadingNetworkPolicy()
     private var sourceScroll: NSScrollView!
     private var sourceTextView: NSTextView!
     private var sourceButton: NSButton!
@@ -855,9 +856,11 @@ final class MainViewController: NSViewController {
         viewModeButton.toolTip = "How the reading pane renders the message"
         for case let mode in ReadingViewMode.allCases {
             viewModeButton.addItem(withTitle: mode.title)
+            viewModeButton.lastItem?.toolTip = mode.explanation
         }
         let current = ReadingViewMode.parse(ctx.settings.settings.readingViewMode)
-        viewModeButton.selectItem(at: ReadingViewMode.allCases.firstIndex(of: current) ?? 1)
+        viewModeButton.selectItem(withTitle: current.title)
+        viewModeButton.toolTip = current.explanation
         viewModeButton.target = self
         viewModeButton.action = #selector(viewModeChanged(_:))
         right.addSubview(viewModeButton)
@@ -886,10 +889,7 @@ final class MainViewController: NSViewController {
         // stays visible over preview content (added first, otherwise painted
         // over by the opaque text background).
         previewContainer.addSubview(previewCloseButton)
-        let webConfiguration = WKWebViewConfiguration()
-        webConfiguration.defaultWebpagePreferences.allowsContentJavaScript = false
-        webConfiguration.websiteDataStore = .nonPersistent()
-        webView = WKWebView(frame: .zero, configuration: webConfiguration)
+        webView = WKWebView(frame: .zero, configuration: ReadingNetworkPolicy.configuration())
         webView.translatesAutoresizingMaskIntoConstraints = false
         webView.navigationDelegate = self
         // The web document's minimum width must not stretch the window: the
@@ -1725,7 +1725,18 @@ final class MainViewController: NSViewController {
             }
             if ProcessInfo.processInfo.environment["MEA_NOHTML"] != "1" {
                 let mode = ReadingViewMode.parse(ctx.settings.settings.readingViewMode)
-                webView.loadHTMLString(ReadingPane.html(for: m, mode: mode), baseURL: nil)
+                var effectiveMode = mode
+                do {
+                    try await readingPolicy.apply(mode, to: webView)
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    effectiveMode = .text
+                    ctx.log.append(category: "errors", level: .warn, message: "Offline filter unavailable. Showing plain text. \(error)")
+                }
+                guard !Task.isCancelled, readingID == row.shortID else { return }
+                viewModeButton.selectItem(withTitle: effectiveMode.title)
+                viewModeButton.toolTip = effectiveMode.explanation
+                webView.loadHTMLString(ReadingPane.html(for: m, mode: effectiveMode), baseURL: nil)
                 showAttachments(m)
             }
             if sourceVisible || ProcessInfo.processInfo.environment["MEA_SOURCE"] == "1" { renderSource(m) }
@@ -3020,7 +3031,17 @@ final class MainViewController: NSViewController {
         let idx = sender.indexOfSelectedItem
         guard idx >= 0, idx < ReadingViewMode.allCases.count else { return }
         let mode = ReadingViewMode.allCases[idx]
-        try? ctx.settings.update { $0.readingViewMode = mode.rawValue }
+        do {
+            try ctx.settings.update { $0.readingViewMode = mode.rawValue }
+        } catch {
+            sender.selectItem(withTitle: ReadingViewMode.parse(ctx.settings.settings.readingViewMode).title)
+            showMailError("Couldn’t save the reading mode", detail: error.localizedDescription)
+            return
+        }
+        sender.toolTip = mode.explanation
+        readingTask?.cancel()
+        webView.stopLoading()
+        webView.loadHTMLString("", baseURL: nil)
         ctx.log.append(category: "ui", message: "view mode: \(mode.rawValue)")
         let row = messageTable.selectedRow
         if row >= 0, row < messages.count {

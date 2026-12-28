@@ -729,6 +729,20 @@ final class MailStore {
     // SQLite LIKE treats backslash literally. Match one IMAP flag, not two slashes.
     private static let visible = #"(' ' || COALESCE(flags, '') || ' ') NOT LIKE '% \Deleted %'"#
 
+    func mailOnDay(accountID: String, mailbox: String, day: DateInterval, limit: Int) throws -> [MailMessage] {
+        let stmt = try db.stmt(Self.msgCols + """
+         WHERE account_id=?1 AND mailbox=?2 AND \(Self.visible)
+           AND date_epoch >= ?3 AND date_epoch < ?4
+         ORDER BY date_epoch DESC, uid DESC LIMIT ?5
+        """)
+        stmt.bindText(accountID, 1).bindText(mailbox, 2)
+            .bindInt(Int(day.start.timeIntervalSince1970), 3)
+            .bindInt(Int(day.end.timeIntervalSince1970), 4).bindInt(limit, 5)
+        var rows = [MailMessage]()
+        while stmt.step() { rows.append(hydrate(stmt)) }
+        return rows
+    }
+
     func recentMail(accountID: String, mailbox: String, since: Date, limit: Int) throws -> [MailMessage] {
         let stmt = try db.stmt(Self.msgCols + """
          WHERE account_id=?1 AND mailbox=?2 AND \(Self.visible)

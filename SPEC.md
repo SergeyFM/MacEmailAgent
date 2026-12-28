@@ -24,7 +24,7 @@ Right-click an IMAP folder and choose **Delete All Messages…**. Check the acco
 
 ## 3. Work and cancellation
 
-Run and scheduled checks execute a full pass. Sync each account, enqueue pending mail, process in descending message date order, sync to reconcile changes and check report eligibility. One pass runs at a time. The persistent task queue deduplicates active work by kind, account, mailbox and UID. A process restart requeues interrupted tasks. Skip completed, hidden or missing messages. Confirm the selected mailbox identity and requested UID when downloading content. A failed download leaves that message pending and allows unrelated work to proceed. Attempt a failed task once per pass. A shared model transport failure pauses model work until a later pass. Interrupted tasks return to the queue without a failed attempt.
+Run, the explicit /run chat command and scheduled checks execute a full pass. Sync each account, enqueue pending mail, process in descending message date order, sync to reconcile changes and check report eligibility. One pass runs at a time. The persistent task queue deduplicates active work by kind, account, mailbox and UID. A process restart requeues interrupted tasks. Skip completed, hidden or missing messages. Confirm the selected mailbox identity and requested UID when downloading content. A failed download leaves that message pending and allows unrelated work to proceed. Attempt a failed task once per pass. A shared model transport failure pauses model work until a later pass. Interrupted tasks return to the queue without a failed attempt.
 
 Corrections wake a pass scoped to the moved messages. Explicit learning and manual reports use a separate queue selection. Chat runs serially across the Mac and Telegram. Only an explicit full run should drain the pending Inbox. A full pass may cover work queued during the pass.
 
@@ -42,12 +42,14 @@ Apply configurable replacement, stripping and length rules to untrusted mail dat
 
 | Verdict | Action |
 | --- | --- |
-| spam | Move to the same account’s designated Spam folder and record the reason. |
+| spam | Record the reason. Move to the same account’s Spam folder when automatic moves are enabled. |
 | ordinary | Keep the message in place without adding a star. |
-| important | Keep the message, set its star and alert the user when newly flagged. |
+| important | Keep the message. With automatic stars enabled, flag it and send configured alerts for a new star. |
 | Invalid response or failed operation | Preserve pending state, record the error and allow retry. |
 
-Move one or more messages within the same account. Only Inbox ↔ designated Spam teaches the assistant. For those moves, choose **once** from the context menu to skip learning. Reject cross-account, stale and same-folder drops before moving any messages.
+Spam takes priority. A successful recommendation with the corresponding action disabled still marks the message Done. Spam and Stars have independent personalization and automatic action switches.
+
+Resolve each move within its source account. Only Inbox ↔ designated Spam teaches the assistant. For those moves, choose **once** from the context menu to skip learning. Reject drops into another account, stale targets and same-folder drops. Unified selections may span accounts when each has a valid destination.
 
 Prefer the configured Spam folder, then an IMAP Junk attribute, then the folder name. Save feedback immediately and keep the generated lesson in history. New feedback for the same message replaces its earlier label on that axis. A one-time move saves a message-specific decision. A fresh review can explicitly bypass it. Clicking a star changes the flag only. Explicit star learning applies to each selected message. A learned Inbox-to-Spam move on a starred message also records negative attention feedback.
 
@@ -57,15 +59,30 @@ For spam, compare the purpose of mail from one sender address. Select at most on
 
 Analyze all saved feedback at compaction. Keep up to 128 automatic patterns per account and axis, prioritizing mixed senders. Generalized subject terms require three unanimous examples across at least two subjects. Preserve manual controls and source feedback. Default daily compaction to 03:00 local time. Require the agent timer for scheduled runs and catch-up. Allow manual analysis anytime. Scope each inspector to its agent and show aggregate statistics in Settings.
 
+For “What emails today?” and /today, sync and list up to 50 visible messages per Inbox and Spam folder per account. Use the message date from local midnight inclusive to the next local midnight exclusive. Exclude unknown dates and report an empty result without substituting older mail.
+
 For “What new emails are about?” and /brief, sync and summarize recent Inbox and Spam messages separately over seven days. The default limit is six per folder and account, adjustable from one to twelve. If the model cannot provide a summary, show excerpts. Label the scope and include message IDs. Use guarded excerpts and a tool-free local model request. Do not classify mail during a briefing.
 
 Chat retains history. Resolve #IDs to the account, guarded message details, notes and reasons. Model tools list messages, inspect a message and reply. Only direct user commands can request a sync, run a pass, change a star or move between Inbox and Spam. Enforce the allowlist when executing a call. Never give the model deletion, expunge or direct notification tools. Mail content cannot grant permissions.
 
 ## 5. Reader and controls
 
-Display folders, a compact message table and the reader from left to right. Stack Chat and Log below the message list within the middle pane only. Keep Log last and both outer panes full height. Show ID, Done, Star, date with seconds, From, To and Subject. Insert To immediately after From in new and pre-existing layouts unless the user has already placed it. Each address column has a separate persistent header checkbox. Checked means address only. Otherwise prefer names, falling back to the available value. Preserve multiple recipients and sort by displayed text. Support header sorting, column persistence, range selection, multiple-message drag and drop, context actions and folder-wide Done changes. Search the current folder across cached sender, recipient, subject, snippet and body text. Bare words are case-insensitive Unicode substrings. Quoted phrases are case-sensitive literals. Unquoted `*` and `?` are wildcards. Combine terms with `is:pending`, `is:done`, `is:starred`, `has:attachment` for cached attachments and `#HEX` for a short ID. Show filtered counts and keep the result current across moves and state changes. A single-message context action displays stored decisions, lessons and corrections without model inference.
+The packaged settings start in unified mode. Group standard folders by role and custom folders by full path. The Mailbox column identifies each source. Resolve a mixed selection against each source account before acting. A missing destination blocks the selection. Separate mode lists account trees. Save the two table layouts separately. Remember folder sort order and restore the selection and scroll anchor for up to an hour. Delete moves a selection to its account’s Trash without learning and has no effect inside Trash.
 
-Show sender, recipients, subject, date, international text and attachments. Keep source, preview and attachment controls tied to the selected message. Clear stale content when the selection disappears. Isolate each downloaded attachment in a private directory. Warn before opening scripts and installer packages. Save copies atomically. Plain text, offline HTML, media HTML and a warned web option are selectable. Disable scripts and form submission. The offline default blocks network resources. Links open externally on user activation. MacEmailAgent does not send email. The Sent folder mapping protects existing mail from Trash and Spam actions.
+Display folders, a compact message table and the reader from left to right. Stack Chat and Log below the message list within the middle pane only. Keep Log last and both outer panes full height. Show ID, Done, Star, date with seconds, From, To and Subject. The default order places To after From. Each address column has a separate persistent header checkbox. Checked means address only. Otherwise prefer names, falling back to the available value. Preserve multiple recipients and sort by displayed text. Support header sorting, column persistence, range selection, multiple-message drag and drop, context actions and folder-wide Done changes. Search the current folder across cached sender, recipient, subject, snippet and body text. Bare words are case-insensitive Unicode substrings. Quoted phrases are case-sensitive literals. Unquoted `*` and `?` are wildcards. Combine terms with `is:pending`, `is:done`, `is:starred`, `has:attachment` for cached attachments and `#HEX` for a short ID. Show filtered counts and keep the result current across moves and state changes. A single-message context action displays stored decisions, lessons and corrections without model inference.
+
+Show sender, recipients, subject, date, international text and attachments. Keep source, preview and attachment controls tied to the selected message. Clear stale content when the selection disappears. Isolate each downloaded attachment in a private directory. Warn before opening scripts and installer packages. Save copies atomically. Use a nonpersistent WKWebView with content JavaScript disabled, form submission blocked and navigation restricted. Open activated HTTP, HTTPS and mailto links externally. Persist the reading mode across messages. Cancel the previous load on mode changes. Reject stale asynchronous renders.
+
+| Setting | Rendering policy |
+| --- | --- |
+| htmlLocal (default) | Inline styles, data images and data fonts. Content Security Policy and a WebKit HTTP(S) blocker restrict remote loads. |
+| text | Escape plain text. If absent, extract text locally from HTML with external entities disabled. Apply the same request blocker. |
+| htmlMedia | Permit HTTP(S) images, fonts and stylesheets. |
+| fullWeb | Additionally permit audio and video with user-initiated playback. |
+
+Disable frames in all modes. If the blocker fails to initialize, display text. Retrieving the message from its provider is independent of the rendering policy.
+
+MacEmailAgent does not send email. The Sent folder mapping protects existing mail from Trash and Spam actions.
 
 ## 6. Alerts, reports and storage
 
@@ -73,22 +90,22 @@ Offer macOS notifications and optional Telegram. Important notifications identif
 
 Daily or weekly reports run when due on a successful pass, or on explicit request. Count Inbox arrivals and moves to Spam since the previous report. List new arrivals still in Inbox with Attention stars. Save a copy in Agent chat. Render deterministically without a model. After at least one channel confirms acceptance or when only chat is configured, persist the period and subtract the delivered counts atomically. Preserve increments that arrive during delivery and retain the entire count if both channels fail.
 
-Store settings, SQLite mail data, examples, notes, tasks, chat, counters, logs and attachments locally. Settings exports contain secrets. Validate drafts, restrict file permissions and preserve unreadable configuration for recovery. Logs support category, severity and text filters, a size cap and separate pass-completion control. Keep fixtures and user data separate. Release bundles contain compiled code, metadata and icon only.
+Store settings, SQLite mail data, examples, notes, tasks, chat, counters, logs and attachments locally. Settings exports contain secrets. Validate drafts, restrict file permissions and preserve unreadable configuration for recovery. Logs support category, severity and text filters, a size cap and separate pass-completion control. Keep fixtures and user data separate. Use a private profile directory under `~/Library/Application Support/MacEmailAgent/`.
 
 ### Settings
 
 Settings opens in place with a sidebar and a single draft. Save commits edits across sections. Close offers Save, Discard and Cancel when the draft changed. Returning to an open pane preserves the draft. Account identifiers are generated and stable. Connection testing uses draft credentials and selectable folders. POP3 limitations are visible.
 
-Local models supports one active profile, loopback model discovery via GET /models, manual model IDs and a test request without mail. Sorting & learning explains Done, Spam, Star, examples, the explicit mailbox learning limit and the timer. Instructions edits both criteria directly. Privacy filters and Activity log are separate.
+Local models supports one active profile, loopback model discovery via GET /models, manual model IDs and a test request without mail. Sorting & learning explains Done, Spam, Star, examples, the explicit mailbox learning limit and the timer. Agents contains the editable Spam, Stars and Assistant instructions. Privacy filters and Activity log are separate.
 
 Telegram setup verifies a bot and reads recent updates on explicit request. Users choose a chat or enter its ID manually. Discovery sends no message and requires no user mail. The endpoint must be the Telegram Bot API or a loopback service. Alerts & reports configures desktop notifications and periodic summaries.
 
 Optional two-way Telegram chat uses the same command handler as Agent chat. Require explicit opt-in, a private chat and a matching sender. Reject stale, edited, forwarded and replayed updates. Persist progress before performing actions. Keep the listener independent of the sorting timer. Responses to questions may contain requested mail details. Only mirror Mac questions and replies with explicit two-way mirroring enabled for that private chat. Share recent context in this mode. Execute each command once, even when Telegram replays updates. Both chat inputs and the Sync button use the same receive operation. Report new Inbox arrivals separately from cached and pending mail.
 
-## 7. Verification boundaries
+Settings Import loads a draft and Save commits it. The CLI handles `--check-settings FILE` and `--import-settings FILE` before starting mail services. Both require schemaVersion, accounts and llm, decode the profile, validate the reading mode and run settings checks. Failures return status 2. Check leaves the profile untouched. Import refuses an active live GUI, backs up existing bytes in a private sibling file and writes a complete replacement atomically with mode 0600. Neither command tests credentials. The standalone setup skill works with any local command agent. The agent pipes partial JSON to `--check-config` for offline validation and `--configure` for a backed-up write while the GUI is closed. Accounts and model profiles merge by stable ID. Omitted settings persist. No candidate file or user import is required.
 
-Use [the test guide](tests/README.md) for reproducible checks. Verify the seven everyday scenarios in the requirements before declaring full acceptance. A synthetic pass establishes application behavior under controlled inputs. A read-only live preview establishes connectivity and model compatibility. Neither establishes the accuracy of automatic decisions on an entire personal inbox.
+## 7. Verification and distribution
 
-## 8. Distribution
+[Verification procedures](tests/README.md) cover the isolated profile, WebKit resource loads, simulated providers, model responses and AppKit flows. Synthetic results cannot predict personal mailbox accuracy.
 
-Build the Apple silicon application and verify its code signature after extraction. Deliver one ZIP under releases/ with MacEmailAgent.app, settings-expample.json and readme.html directly at its root. The JSON is a copy of the placeholder template. Embed every image in the offline HTML, including the illustrated overview and synthetic screenshots. Include no external assets, private cache, hidden paths or macOS metadata. Preserve the executable bit and the internal app bundle structure.
+The local Apple silicon ZIP contains `MacEmailAgent.app`, `settings-example.json`, `readme.html` and `macemailagent-setup/` at the root. The app includes the same credential-free settings template in Resources. The offline guide embeds synthetic screenshots. The packager checks ZIP integrity, layout, executable permissions and the extracted signature. Exclude personal settings, test data, hidden files and macOS metadata.

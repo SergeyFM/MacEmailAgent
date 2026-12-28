@@ -1,4 +1,0 @@
-interface:
-  display_name: "MacEmailAgent Setup"
-  short_description: "Connect mailboxes and test local email sorting"
-  default_prompt: "Use $macemailagent-setup to guide me through a first review."

@@ -1,18 +1,69 @@
 ---
 name: macemailagent-setup
-description: Guide a new MacEmailAgent user through installation, mailbox and local model setup, a controlled first review, and troubleshooting on macOS.
+description: Set up or update MacEmailAgent directly on macOS using its local command line. Configure mailboxes, local models, reading preferences and automation.
 ---
 
 # Set up MacEmailAgent
 
-Work one step at a time. Ask which mail provider and local model server the user has. Let the user enter passwords, app passwords, OAuth credentials and keys directly in the app. Never ask them to paste secrets or export their settings into chat.
+These instructions work with any agent that can run local commands on the user's Mac. No skill installation, screen control, UI scripting or manual settings import is needed. Apply the requested changes yourself. Do not start a mail sync, classification pass or alert test as part of setup.
 
-1. On an Apple silicon Mac with macOS 14 or newer, unzip the release, quit any older copy, move MacEmailAgent.app to Applications and open it. The envelope in the menu bar reopens the window. Existing settings are preserved. Skip importing the example file because importing replaces configuration.
-2. Keep the timer off. In **Settings → Mailboxes → Add mailbox**, enter the full email address and incoming server. Use the provider's IMAP settings, usually TLS on port 993. For example, Gmail uses imap.gmail.com. Use an app password if your provider requires one, or choose OAuth2 if required. Leave certificate verification on.
-3. Click **Test connection and find folders**. Select the actual Spam or Junk, Trash and Sent folders, each different. Repeat for each account. POP3 has limited folder support and keeps spam locally.
-4. Start a local server with an OpenAI-compatible chat model loaded. In **Settings → Local models**, choose a matching profile or **Add model**. The default local address is `http://127.0.0.1:1235/v1`. Change the port if necessary. Click **Find models**, select an installed model and click **Test model**. Profiles do not install models. An external server may receive mail content.
-5. For a first review, turn off automatic spam moves and stars under **Agents**. Click **Save**, then **Close**. Click **Sync** to fetch mail. The first sync marks existing mail Done. Select one known message and choose **Request a fresh decision on next run**. Check **Pending** before **Run now**, which processes pending messages across accounts. Review **Show decision history**. Reviews can mark mail Done.
-6. In the sidebar, the two-tray icon separates accounts and the full tray combines them. The Mailbox column identifies each source. Moves stay in the original account. A missing destination blocks a mixed selection. The trash icon beside the switch reviews permanent cleanup across accounts. Avoid it during setup.
-7. Enable automatic actions only when the user wants them. Use **(learn)** for future preferences and **(once)** for exceptions. Choose the interval and startup behavior under **Sorting & learning**. Closing the window keeps the app running. Quitting stops monitoring.
+## Gather the essentials
 
-If login fails, check IMAP access, authentication method, host and port. If no models appear, check that the server is running and the address ends in /v1. If no mail is processed, check Pending, the selected model and the timer. Confirm that folders load and the model test succeeds. Report any unverified steps.
+1. Locate the user's MacEmailAgent.app in Applications, the extracted release or the project's build directory. Use its Contents/MacOS/MacEmailAgent executable. Direct setup requires version 0.42.0 or later. Check the bundle version before invoking it. Ensure MEA_TEST_ROOT is unset for live setup.
+2. Ask only for missing choices such as mail provider, username, server, authentication method, folder names and local model. Use an authorized private source such as the user's password manager for credentials. Keep secrets out of chat, command arguments, printed output and logs. If a secret is unavailable, explain what remains to be entered in Settings. Never invent credentials or claim a connection was verified.
+3. For an existing installation, look up only the necessary nonsecret fields such as account IDs and model profile IDs from ~/Library/Application Support/MacEmailAgent/settings.json using a local script. Do not print the profile. Match existing IDs exactly. For a first installation the app supplies its own defaults.
+
+## Send only requested changes
+
+Build a JSON object in memory. Both commands below read it from standard input. Omitted fields keep their values. Entries in accounts and llm.profiles update by id or append if new. Supply a unique stable id for each new entry. Other arrays replace the entire list. Do not send empty lists to remove accounts or models.
+
+This example shows a supervised first setup. Replace the illustrative values and insert the secret from a private source in memory before applying. For subsequent changes omit unrelated sections.
+
+```json
+{
+  "accounts": [{
+    "id": "personal",
+    "provider": "imap",
+    "host": "imap.example.org",
+    "port": 993,
+    "useTLS": true,
+    "username": "alex@example.org",
+    "spamFolderName": "Junk",
+    "trashFolderName": "Trash",
+    "sentFolderName": "Sent"
+  }],
+  "llm": {
+    "profiles": [{
+      "id": "local",
+      "name": "Local model",
+      "baseURL": "http://127.0.0.1:1235/v1",
+      "model": "exact-installed-model-id"
+    }],
+    "activeProfileID": "local",
+    "autoRun": false,
+    "timerStart": "off"
+  },
+  "prompts": {"moveSpam": false, "applyStars": false},
+  "readingViewMode": "htmlLocal"
+}
+```
+
+- Use password for an app password. For OAuth2 set authMethod to oauth2 and supply oauth2TokenURL, oauth2ClientID, oauth2RefreshToken and any required oauth2ClientSecret and oauth2Scope. Keep certificate verification enabled. Confirm distinct IMAP folder names. POP3 typically uses port 995 with TLS and stores moves and stars locally.
+- If discovery is needed, query the selected loopback server's /models without following redirects and use the exact installed ID. Changing a server must not transfer its saved API key to another endpoint. Use a fresh profile or supply the correct apiKey explicitly.
+- Keep automation off for a supervised first review. Use llm.agentTickSeconds for the interval (10–600). The reading modes are htmlLocal, text, htmlMedia and fullWeb. The latter two load remote content. Use uiLayout.unifiedMailboxes for combined folders.
+
+## Apply directly
+
+Use a local subprocess with piped input. For example, in Python with the executable path in binary and the requested settings in changes:
+
+```python
+import json, subprocess
+payload = json.dumps(changes).encode()
+subprocess.run([binary, "--check-config"], input=payload, check=True)
+# After a successful check and a normal quit of the app if running:
+subprocess.run([binary, "--configure"], input=payload, check=True)
+```
+
+Check is offline and writes nothing. If the app is running, request a normal quit with macOS application lifecycle APIs and wait for it to exit before applying. Respect unsaved edits and cancellation. Never force-quit. Restore the previously running bundle after configuration. The app automatically saves a private backup of an existing profile.
+
+Verify the fields changed using a local comparison without printing secrets. Report what was applied and what still needs connection testing. If local command execution is unavailable, explain that limitation. Never switch to screen use.

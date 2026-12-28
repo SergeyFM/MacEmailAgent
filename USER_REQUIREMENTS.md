@@ -6,7 +6,7 @@ My first priority is keeping spam out of my inbox while I continue using my usua
 
 Once I enable the timer, the app checks my accounts at the interval I choose. It moves spam to each account’s Spam folder, keeps ordinary mail in place and alerts me to important messages. If monitoring fails, I need to know which account or service needs attention.
 
-I open the window to follow up on an alert, review Spam or correct a decision. If I rescue a misplaced invoice, I can teach the assistant to recognize similar invoices next time. At the end of the day, a short report tells me how much mail arrived, how much was spam and how much was important.
+I open the window to follow up on an alert, review Spam or correct a decision. If I rescue a misplaced invoice, I can teach the assistant to recognize similar invoices next time. At the end of the day, a short report tells me how much mail arrived, how many messages moved to Spam and which new Inbox messages have Attention stars.
 
 See [SPEC.md](SPEC.md) for implementation details and [tests/README.md](tests/README.md) for verification.
 
@@ -23,7 +23,7 @@ See [SPEC.md](SPEC.md) for implementation details and [tests/README.md](tests/RE
 | Rescue a legitimate message | **Move out of spam (learn)** returns it to Inbox and teaches the agent it was legitimate. **Move out of spam (once)** makes an exception without changing future judgments. |
 | Change **Done** or **Star** | I can skip or retry processing independently of marking a message for attention. My star appears in other clients that support it. |
 | Ask “Why did you move #6A?” | The assistant identifies that message, explains the decision and lets me correct the lesson. I can check the result in the log. |
-| Ask what new emails are about | Sync, then summarize up to six arrivals per account with IDs, requests and deadlines. When none arrive, identify the latest cached messages instead. |
+| Ask what new emails are about | Sync and summarize the last seven days of Inbox and Spam separately, with IDs and excerpts if the model fails. Default to six per folder per account. |
 | Right-click a folder and choose **Delete All Messages…** | Show the account, folder and server count. Default to Cancel. Delete only the confirmed set and keep the folder. Never give the agent this command. |
 
 ## Learn exceptions
@@ -34,7 +34,9 @@ A sender can send both wanted and unwanted mail. If I rescue one reply, compare 
 
 **Sync** updates folders, messages and server flags without classifying the inbox. On the first sync of a new account, existing mail is treated as already handled so an archive does not suddenly get sorted. The initial fetch limit defaults to 1,500 per account and is adjustable. Later arrivals are pending. Learning from existing Spam and starred mail requires a separate explicit action.
 
-**Run** and the **timer** are the two ways to process the full backlog. The agent considers new mail, relevant changes and messages I explicitly reset. It should work even with no previous examples. It uses separate editable instructions for spam and importance and makes one local model request at a time.
+**Run**, **/run** and the **timer** are the ways to process the full backlog. The agent considers new mail, relevant changes and messages I explicitly reset. It should work even with no previous examples. It uses separate editable instructions for spam and importance and makes one local model request at a time.
+
+With automatic actions off, record the recommendation and mark the review Done. Let me enable moves and stars independently. With both enabled, apply the following rules.
 
 - Spam goes to the originating account's designated Spam folder.
 - Ordinary mail stays in place and becomes Done. A legitimate message does not automatically deserve a star.
@@ -47,13 +49,14 @@ Save a correction immediately and let the local model extract a narrow lesson. S
 
 ## Read and organize mail
 
-- Keep accounts and folders on the left, a compact message list in the middle and the reader on the right. Show real server folder names and make the designated Spam folder clear. Reject drops across accounts. Only Inbox ↔ Spam drags teach the assistant. Every other folder transfer is a plain move.
+- Start with a unified Inbox. Let me switch to separate accounts, see the source Mailbox and select mail from multiple accounts. Resolve each destination in its own account. Block a mixed move if any destination is missing. Remember the layouts separately.
+- Keep accounts and folders on the left, a compact message list in the middle and the reader on the right. Show real server folder names and make the designated Spam folder clear. Prevent transfers from one account to another. Only Inbox ↔ Spam drags teach the assistant. Every other folder transfer is a plain move.
 - Show a short, stable hexadecimal message ID starting at #10, Done, Star, date with seconds, From, To and subject. Place To immediately after From. Each has a separate saved checkbox. When checked, show addresses alone. Otherwise prefer names and fall back to addresses. Keep every recipient visible in the cell text. Sort by the header I click, show the sort direction and remember column widths and order.
 - Search the current folder across headers and body text. Support case-insensitive unquoted terms, quoted phrases and the wildcards `*` and `?`. Show the filtered count beside search.
 - Support Shift-click after scrolling, Shift-arrow selection and dragging the whole selection. Open the context menu at the pointer. Let me set or clear Done and Star for one or many messages, and mark the visible folder done or pending from the Done header.
 - **Done** means the agent can skip this message. Clearing it requests another look on the next run. **Star** marks mail for attention. There is no read/unread status. Opening a message changes neither Done nor Star.
 - Display From, To, subject, date, international text and attachments without overlap. Open attachments in the appropriate Mac app. Show the complete original message in a closable source view, fetching missing content or explaining a failure.
-- Default to **Allow HTML, no network**. Offer plain text, HTML with remote images, fonts and styles, and a clearly warned full web view. Email scripts must never execute.
+- Default to **Allow HTML, no network**. Offer plain text, HTML with remote images, fonts and styles, and a clearly warned full web view. Preserve embedded data images offline and extract readable text from HTML-only mail in text mode. Block remote loads in both modes. Keep scripts, forms and frames disabled everywhere. Full web adds audio and video with manual playback. Open clicked links externally.
 - MacEmailAgent does not send email. I use my usual email app for writing, replying and forwarding.
 
 ## Stay in control while the app works
@@ -77,6 +80,15 @@ Let me resize the window, columns and panes and restore the layout after reopeni
 - Allow macOS and optional Telegram alerts for important mail and failures. Identify the affected account, distinguish connection and model errors, avoid repeated identical alerts and show recovery. A configurable report appears in Agent chat and lists new Inbox mail with Attention stars and counts moves to Spam since the previous report.
 - Keep a searchable history of actions, reasons, lessons, errors and stops. Let me choose event categories, suppress routine pass-completion entries separately and cap log size. Keep chat history available for follow-up questions.
 
+## Review, configure and clean up
+
+- Let me configure the app directly with the setup skill, without screen control. Let any local command agent apply just the requested changes via standard input without a manual import. Validate the resulting profile offline, reject invalid settings before writing, back up the previous file privately and require the running app to quit before CLI replacement.
+- Keep separate Spam, Stars and Assistant inspectors. Let me examine examples, conflicts, instructions and decisions, correct or forget patterns and compact learning manually. Daily compaction defaults to 03:00 local time and requires the timer.
+- Respect my usual mail languages and preferred reply language. Keep original subjects alongside requested translations. Language alone must never decide spam.
+- Let me search with `is:pending`, `is:done`, `is:starred`, `has:attachment` and message IDs. Restore the selected message and scroll position for up to an hour.
+- Allow private Telegram commands only when enabled. Reject stale, repeated, forwarded, edited and group commands. Make mirroring Mac conversations a separate choice. Include new Inbox listings and Spam move counts in daily or weekly reports.
+- Delete moves selected mail to Trash without learning. In Trash it does nothing. Let me review permanent cleanup of Trash and Junk across IMAP accounts together. Show server counts, default to Cancel and skip changed folders. Keep all permanent deletion inside the Mac app and outside agent and chat control.
+
 ## Everyday checks before calling the app ready
 
 1. **Background monitoring.** Enable the timer, close the main window and receive spam, an ordinary message and an important message. Without opening the window or pressing Run, verify the spam moves, the ordinary message stays in Inbox, an important-mail alert arrives and the scheduled report counts all three correctly.
@@ -89,4 +101,4 @@ Let me resize the window, columns and panes and restore the layout after reopeni
 
 ## Distribution
 
-Keep personal information and local artifacts out of Git. Ship one ZIP with MacEmailAgent.app, settings-expample.json and readme.html at its root. Embed the demo screenshots and illustrated overview in the offline guide. Include no private account, hidden file or extra wrapper folder.
+Ship the app, credential-free `settings-example.json`, standalone `readme.html` with embedded synthetic screenshots and the `macemailagent-setup` skill folder together in one ZIP. Keep personal data, hidden files and extra wrapper folders out of the archive.

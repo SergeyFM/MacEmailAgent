@@ -1,4 +1,51 @@
-# MacEmailAgent 0.38.0
+# MacEmailAgent development history
+
+## 0.42.0
+
+Direct agent setup accepts partial changes over standard input, including accounts and model profiles by ID. The guide opens with an annotated mailbox and the setup instructions work as a standalone Markdown file.
+
+## 0.41.1
+
+Agent chat and Telegram recognize “what emails today” and /today. They filter Inbox and Spam by the message date in the Mac’s time zone and report an empty day explicitly.
+
+## 0.41.0 · 28 December 2026
+
+Local release prepared with Codex. The configuration skill applies JSON through the app executable. Offline validation precedes replacement, and an existing profile gets a private backup. The offline manual shows unified mail, separate accounts, model settings and agent controls using fictional mail.
+
+The signed build passed initialization, 262 smoke checks, the isolated CLI import and backup test, and the two-account unified mailbox suite. The WebKit fixture checked remote resource requests independently of markup filtering. These tests use synthetic mail. They do not measure personal mailbox accuracy or verify live Telegram delivery.
+
+## Development tools and recovered milestones
+
+Hermes Agent session records identify the exact local models used for the early releases. The first long MacEmailAgent session began on 13 December and used Qwen4-35B-A3B-OUnc-oQ6e-splash. It records the work through 0.25.4. Sergey later reports that Qwen4 began to struggle, so he switched to Qwen3.8-27B-U-ORtr-8bit-splash. Hermes session records confirm that model for 0.25.5 on 23 December and 0.25.6–0.25.7 on 24 December.
+
+Sergey says the next development handoff was to Codex with Astra. The first local Git commit present here is 0.29.0, dated 27 December. The checked Hermes records contain no release entries for 0.26.0–0.28.0 and the local releases folder has no archives for those versions, so the history below records a gap instead of attributing work to them. Codex/Astra is the maintainer’s attribution for the later phase. One original 0.35.4 release note names GPT-6 in OpenAI Codex desktop. Local evidence does not establish a model ID for each Codex release.
+
+| Date | Versions | Harness and development model | Recorded milestones |
+| --- | --- | --- | --- |
+| 13 Dec | 0.1.0–0.2.0 | Hermes Agent · Qwen4-35B-A3B-OUnc-oQ6e-splash | Started the AppKit skeleton and settings. The first complete release added a three-pane mail client and agent, tested against local stubs with 29 smoke checks. |
+| 13–14 Dec | 0.3.0–0.5.1 | Hermes Agent · Qwen4-35B-A3B-OUnc-oQ6e-splash | Added the app icon, confirmed deletion and SMTP sending with a compose window and agent tool. Sending was later removed from the product. |
+| 14 Dec | 0.6.0–0.10.0 | Hermes Agent · Qwen4-35B-A3B-OUnc-oQ6e-splash | Added OAuth2, daily and weekly reports, an IMAP/POP3 provider layer, attachment previews and signed local builds. |
+| 14 Dec | 0.11.0–0.14.8 | Hermes Agent · Qwen4-35B-A3B-OUnc-oQ6e-splash | Reworked settings and panels, placed Chat and Log under the message list, added grouped account mailboxes and refined divider, resize and timer status behavior. |
+| 15 Dec | 0.15.0–0.18.0 | Hermes Agent · Qwen4-35B-A3B-OUnc-oQ6e-splash | Added stable hexadecimal message IDs, search, source view, persistent columns, clickable stars, per-account Spam destinations, sorting and guardrails for untrusted mail text. |
+| 17–18 Dec | 0.19.0–0.21.0 | Hermes Agent · Qwen4-35B-A3B-OUnc-oQ6e-splash | Improved live reading, MIME and Unicode handling, source and attachment controls, HTML view modes, recipient columns and staged builds. |
+| 18–19 Dec | 0.22.0–0.25.0 | Hermes Agent · Qwen4-35B-A3B-OUnc-oQ6e-splash | Added account and model profiles, Receive now, stop controls, message-table improvements and fixes for menus, selection and drag and drop. |
+| 19–22 Dec | 0.25.1–0.25.4 | Hermes Agent · Qwen4-35B-A3B-OUnc-oQ6e-splash | Fixed context-menu placement, dragging, toolbar feedback, POP3 sync, move handling and processing order. Hermes reports include repeated smoke and AppKit test runs. |
+| 23 Dec | 0.25.5 | Hermes Agent · Qwen3.8-27B-U-ORtr-8bit-splash | Standardized Sync and Run toolbar buttons and their animation, fixed a live-update reload loop, and made Qwen 3.8 the default app model. Hermes records show 101 smoke checks and 64 AppKit checks passing. |
+| 24 Dec | 0.25.6–0.25.7 | Hermes Agent · Qwen3.8-27B-U-ORtr-8bit-splash | In 0.25.6, fixed multi-literal IMAP source retrieval and made user Spam moves record learning and wake processing. In 0.25.7, Sync was verified to leave new mail pending, Run processed it, and a manual Spam move reprocessed only that message while leaving the backlog pending. Hermes reports show 112 smoke checks and 74 AppKit checks for 0.25.6, then 112 smoke checks and 93 AppKit checks for 0.25.7. The 0.25.7 real-model check logged eight chat-completion requests to local Qwen3.8-27B-U-ORtr-8bit-splash. |
+| 25–26 Dec | No release entry found for 0.26.0–0.28.0 | No attribution available | The available Hermes records and local release archives do not establish shipped versions in this range. |
+| 27–28 Dec | 0.29.0–0.41.0 | Codex desktop · Astra per maintainer | Continued with the release entries below. The per-release Codex model is not fully recoverable from local records. |
+
+Version ranges above summarize releases. Patch entries in a range share a row when the available Hermes notes describe them as one development phase.
+
+## 0.40.1
+
+Added an independent WebKit request blocker for offline HTML and text, retained data images and inline styles, extracted text from HTML-only mail and differentiated full web playback from HTML with remote pictures. Scripts remain disabled. Local rendering tests recorded no HTTP requests in either offline mode, including after switching from a remote mode.
+
+## 0.40.0
+
+Unified mailboxes group standard folders across accounts and preserve each destination’s account. Fresh installations use portable settings with an empty account list. The local archive includes the setup skill. The two-account test covers localized folders, overlapping UIDs, mixed selections and POP3 filing.
+
+## 0.38.0
 
 Manual Trash, Junk and Spam cleanup across IMAP accounts with one server-count preview and confirmation. Each folder is rechecked before deleting its confirmed messages. Changed folders are skipped.
 
@@ -24,7 +71,7 @@ Local release with chat date dividers, direct mail summaries, Telegram ID comman
 
 ## 0.35.4
 
-Developer · GPT-6 using OpenAI Codex desktop
+The original release note identifies GPT-6 in OpenAI Codex desktop.
 
 This maintenance release fixes IMAP field mapping, folded IDs, split UTF-8 words and alternate local model verdicts. A startup migration repairs supported discrepancies using cached source. A separate read-only comparison against live IMAP headers verified the parser during development. The release does not perform that full server audit on startup.
 
