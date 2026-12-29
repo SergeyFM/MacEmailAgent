@@ -105,6 +105,12 @@ class Handler(BaseHTTPRequestHandler):
             resp_body = self.forward(body, UPSTREAM)
             mode = "upstream"
         else:
+            probe = os.getenv("SMOKE_STOP_PROBE")
+            if probe and body.get("messages", [{}])[-1].get("content") == "interrupt this slow test request":
+                with open(probe, "w") as marker:
+                    marker.write("started")
+                time.sleep(4)
+                return
             out = decide(body)
             mode = out["mode"]
             msg = {"role": "assistant", "content": out.get("content")}

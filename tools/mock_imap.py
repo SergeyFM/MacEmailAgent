@@ -245,6 +245,11 @@ class Handler(socketserver.BaseRequestHandler):
         elif w0 == "AUTHENTICATE":
             self.authenticate(tag, words)
         elif w0 == "LOGIN":
+            probe = os.getenv("SMOKE_IMAP_STOP_PROBE")
+            if probe and "slow-stop-test" in rest:
+                with open(probe, "w") as marker:
+                    marker.write("waiting")
+                time.sleep(5)
             self.send("%s OK logged in\r\n" % tag)
         elif w0 == "LOGOUT":
             self.send("* BYE mock logging out\r\n%s OK logout\r\n" % tag)

@@ -56,9 +56,23 @@ extension NSTableView {
 /// text overflows the field: the cut stays visible without an ellipsis
 /// (v0.20.0 request). The line appears only while the content is wider
 /// than the available width; a fitting string shows plain padding.
+extension AccountSettings {
+    var displayColor: NSColor {
+        let rgb = UInt32(mailboxColor.dropFirst(), radix: 16) ?? 0x818DA0
+        return NSColor(srgbRed: CGFloat(rgb >> 16 & 255) / 255,
+                       green: CGFloat(rgb >> 8 & 255) / 255,
+                       blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    }
+}
+
 final class ClipLineCellView: NSTableCellView {
+    var mailboxTint: NSColor? { didSet { needsDisplay = true } }
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        if let mailboxTint {
+            mailboxTint.setFill()
+            bounds.fill()
+        }
         guard let tf = textField, !tf.isHidden, tf.stringValue.isEmpty == false else { return }
         let avail = bounds.width - 4
         guard avail > 8, bounds.height > 4 else { return }

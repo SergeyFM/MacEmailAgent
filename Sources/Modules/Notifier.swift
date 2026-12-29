@@ -25,21 +25,18 @@ final class Notifier {
     /// deadline keeps the agent loop moving (unconfirmed delivery returns false).
     private func withDeadline<T>(_ timeout: TimeInterval = 3,
                                  _ body: (@escaping (Result<T, Error>) -> Void) -> Void) async -> T? {
-        await withCheckedContinuation { (cont: CheckedContinuation<T?, Never>) in
-            let lock = NSLock()
-            var done = false
-            func finish(_ value: T?) {
-                lock.lock()
-                guard !done else { lock.unlock(); return }
-                done = true
-                lock.unlock()
-                cont.resume(returning: value)
-            }
+        guard !Task.isCancelled else { return nil }
+        // AsyncStream ends immediately on task cancellation even when the OS
+        // does not provide a way to cancel a pending notification callback.
+        let stream = AsyncStream<T> { continuation in
             body { result in
-                if case .success(let value) = result { finish(value) } else { finish(nil) }
+                if case .success(let value) = result { continuation.yield(value) }
+                continuation.finish()
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { finish(nil) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { continuation.finish() }
         }
+        var iterator = stream.makeAsyncIterator()
+        return await iterator.next()
     }
 
     /// Requests permission once (first launch / first use). Safe to call often.
@@ -100,8 +97,14 @@ final class Notifier {
 
     private func serviceAlert(_ title: String, accountID: String) async {
         // Only fixed service names and the configured ID may leave the Mac.
-        guard telegram.isConfigured && !Task.isCancelled else { return }
-        await telegram.send("\(title) · \(accountID)")
+        await mirrorAlert("\(title) · \(accountID)")
+    }
+
+    func mirrorAlert(_ text: String) async {
+        guard !Task.isCancelled else { return }
+        do { try meta.addChatMessage(role: "assistant", content: text) }
+        catch { log.append(category: "errors", level: .warn, message: "Could not save alert in Agent chat.") }
+        if telegram.isConfigured { await telegram.send(text) }
     }
 
     func modelRestored(accountID: String) async {
@@ -112,12 +115,24 @@ final class Notifier {
         await serviceAlert(title, accountID: accountID)
     }
 
-    func connectionLost(accountID: String, host: String, error: String) async {
+    func connectionLost(accountID: String, host: String, error: String, now: Date = Date()) async {
+        guard !Task.isCancelled else { return }
+        // Confirm on a failed sync after the grace period. A timer alone
+        // cannot tell whether an idle mailbox is still unreachable.
+        let pending = "notify.pendingConnection.\(accountID)"
+        let timestamp = now.timeIntervalSince1970
+        if let started = try? meta.meta(pending).flatMap(Double.init), started <= timestamp {
+            guard timestamp - started >= 120 else { return }
+        } else {
+            try? meta.setMeta(pending, String(timestamp))
+            return
+        }
         await postDeduped(key: "conn.\(accountID)", title: "Mail connection lost",
                           body: "\(accountID) (\(host)): \(error)", accountID: accountID)
     }
 
     func connectionRestored(accountID: String) async {
+        try? meta.setMeta("notify.pendingConnection.\(accountID)", "")
         let key = "conn.\(accountID)"
         guard let value = try? meta.meta("notify.\(key)"), !value.isEmpty else { return }   // never lost → nothing to restore
         try? meta.setMeta("notify.\(key)", "")

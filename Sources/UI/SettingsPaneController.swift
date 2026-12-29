@@ -423,6 +423,16 @@ final class SettingsPaneController: NSViewController {
 
     // MARK: - Sections
 
+    @objc private func mailboxColorChanged(_ sender: NSColorWell) {
+        guard sender.window != nil, sender.tag == selectedAccountIndex,
+              draft.accounts.indices.contains(sender.tag),
+              let color = sender.color.usingColorSpace(.sRGB) else { return }
+        draft.accounts[sender.tag].mailboxColor = String(format: "#%02X%02X%02X",
+            Int((color.redComponent * 255).rounded()), Int((color.greenComponent * 255).rounded()),
+            Int((color.blueComponent * 255).rounded()))
+        refreshSaveState()
+    }
+
     private func buildAccountsSection() {
         contentStack.addArrangedSubview(sectionLabel("Connected accounts"))
         let add = bottomButton("Add mailbox", #selector(addAccount))
@@ -440,6 +450,15 @@ final class SettingsPaneController: NSViewController {
         guard draft.accounts.indices.contains(selectedAccountIndex) else { return }
         let idx = selectedAccountIndex
         let a = draft.accounts[idx]
+        let well = NSColorWell(frame: NSRect(x: 0, y: 0, width: 60, height: 24))
+        well.color = a.displayColor
+        well.tag = idx
+        well.target = self
+        well.action = #selector(mailboxColorChanged(_:))
+        well.setAccessibilityLabel("Mailbox color")
+        well.widthAnchor.constraint(equalToConstant: 60).isActive = true
+        well.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        contentStack.addArrangedSubview(labeledRow("Mailbox color", well))
         contentStack.addArrangedSubview(sectionLabel("Incoming mail"))
         contentStack.addArrangedSubview(labeledField("Email or username", a.username) { [weak self] v in self?.draft.accounts[idx].username = v })
         contentStack.addArrangedSubview(labeledField("Mail server", a.host) { [weak self] v in self?.draft.accounts[idx].host = v })
@@ -501,10 +520,13 @@ final class SettingsPaneController: NSViewController {
         let scratch = SettingsStore(probe: draft)
         let sync = SyncEngine(store: ctx.store, settings: scratch, log: ctx.log, oauth: OAuthService(log: ctx.log))
         status("Connecting to \(account.host)…")
-        Task {
+        ctx.jobs.run { [self] in
             do {
-                let client = try await sync.client(for: account)
-                let folders = try await client.listMailboxes()
+                try Task.checkCancellation()
+                let folders = try await withTaskCancellationHandler {
+                    let client = try await sync.client(for: account)
+                    return try await client.listMailboxes()
+                } onCancel: { Task { await sync.disconnect() } }
                 await sync.disconnect()
                 guard ticket == generation, draft.accounts[selectedAccountIndex] == account else { return }
                 testedFolders[account.id] = folders.filter { !$0.attributes.contains("\\Noselect") }.map { $0.name }
@@ -526,8 +548,9 @@ final class SettingsPaneController: NSViewController {
         let ticket = generation
         guard !profile.model.isEmpty else { status("Choose a model to test.", error: true); return }
         issueLabel.stringValue = "Testing \(profile.model)…"
-        Task {
+        ctx.jobs.run { [self] in
             do {
+                try Task.checkCancellation()
                 let response = try await ctx.llm.complete(messages: [LLMMessage(role: "user", content: "Reply with OK.")], profile: profile)
                 guard ticket == generation, draft.llm.activeProfile == profile else { return }
                 guard !response.text.isEmpty else { throw AgentLoop.AgentError.simple("Empty model response") }
@@ -592,8 +615,9 @@ final class SettingsPaneController: NSViewController {
         let profile = draft.llm.activeProfile
         let ticket = generation
         status("Looking for local models…")
-        Task {
+        ctx.jobs.run { [self] in
             do {
+                try Task.checkCancellation()
                 let found = try await SetupDiscovery.models(profile)
                 guard generation == ticket, draft.llm.activeProfile == profile else { return }
                 models = found
@@ -632,7 +656,11 @@ final class SettingsPaneController: NSViewController {
         compactionLabel?.stringValue = compactionStatus()
         let learning = ctx.learning
         Task { [weak self] in
-            let result = await Task.detached(priority: .utility) { try learning.compact() }.result
+            guard let jobs = self?.ctx.jobs else { return }
+            let work = Task.detached(priority: .utility) { Result { try learning.compact() } }
+            let id = jobs.register(work)
+            let result = await work.value
+            jobs.finish(id)
             guard let self else { return }
             self.compacting = false
             self.compactButton?.isEnabled = true
@@ -845,8 +873,9 @@ final class SettingsPaneController: NSViewController {
         let n = draft.notifications
         let ticket = generation
         status("Checking Telegram…")
-        Task {
+        ctx.jobs.run { [self] in
             do {
+                try Task.checkCancellation()
                 let (bot, found) = try await SetupDiscovery.telegram(n.telegramBotToken, base: n.telegramBaseURL)
                 guard ticket == generation, n == draft.notifications else { return }
                 chats = found
@@ -872,8 +901,20 @@ final class SettingsPaneController: NSViewController {
                 self?.draft.notifications.weeklyDay = (days.firstIndex(of: v) ?? 0) + 1
             })
         }
-        contentStack.addArrangedSubview(labeledStepper("Hour (0–23)", draft.notifications.dailyReportHour, min: 0, max: 23) { [weak self] v in self?.draft.notifications.dailyReportHour = Int(v) })
-        contentStack.addArrangedSubview(labeledStepper("Minute", draft.notifications.dailyReportMinute, min: 0, max: 59) { [weak self] v in self?.draft.notifications.dailyReportMinute = Int(v) })
+        let time = NSDatePicker()
+        time.datePickerStyle = .textFieldAndStepper
+        time.datePickerElements = .hourMinute
+        time.dateValue = Calendar.current.date(from: DateComponents(year: 2001, month: 1, day: 1,
+            hour: draft.notifications.dailyReportHour, minute: draft.notifications.dailyReportMinute)) ?? Date()
+        time.target = self
+        time.action = #selector(reportTimeChanged(_:))
+        contentStack.addArrangedSubview(labeledRow("Report time (local)", time))
+    }
+
+    @objc private func reportTimeChanged(_ sender: NSDatePicker) {
+        draft.notifications.dailyReportHour = Calendar.current.component(.hour, from: sender.dateValue)
+        draft.notifications.dailyReportMinute = Calendar.current.component(.minute, from: sender.dateValue)
+        refreshSaveState()
     }
 
     private func buildLoggingSection() {
@@ -1017,6 +1058,7 @@ final class SettingsPaneController: NSViewController {
 
     @objc private func addAccount() {
         var a = AccountSettings(id: "mail-" + UUID().uuidString.prefix(10).lowercased(), host: "", port: 993)
+        a.mailboxColor = AccountSettings.suggestedColor(for: a.id, excluding: Set(draft.accounts.map { $0.mailboxColor.uppercased() }))
         a.username = ""
         draft.accounts.append(a)
         selectedAccountIndex = draft.accounts.count - 1

@@ -49,15 +49,8 @@ final class OAuthService: @unchecked Sendable {
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(body.utf8)
 
-        let (data, response) = try await withCheckedThrowingContinuation {
-            (cont: CheckedContinuation<(Data, URLResponse), Error>) in
-            let task = session.dataTask(with: request) { d, r, e in
-                if let e { cont.resume(throwing: e) }
-                else { cont.resume(returning: (d ?? Data(), r ?? URLResponse())) }
-            }
-            task.resume()
-        }
-        _ = response
+        let (data, _) = try await session.data(for: request)
+        try Task.checkCancellation()
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw OAuthError("token endpoint returned non-JSON (\(data.count) bytes) for \(acc.id)")
         }

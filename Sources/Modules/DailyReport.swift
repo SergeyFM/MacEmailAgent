@@ -17,13 +17,22 @@ final class DailyReport {
         self.log = log
     }
 
+    func nextCheck(after now: Date, interval: TimeInterval) -> Date {
+        let regular = now.addingTimeInterval(interval)
+        let n = settings.settings.notifications
+        guard n.dailyReportEnabled else { return regular }
+        var match = DateComponents(hour: n.dailyReportHour, minute: n.dailyReportMinute, second: 0)
+        if n.reportPeriod == "weekly" { match.weekday = n.weeklyDay }
+        let scheduled = Calendar.current.nextDate(after: now, matching: match, matchingPolicy: .nextTime)
+        return min(regular, scheduled ?? regular)
+    }
+
     /// Due when enabled, the time has passed today, and no report was sent
     /// for the current period yet (state lives in meta). Weekly periods also
     /// require today to be the configured weekday.
-    func isDue() -> Bool {
+    func isDue(at now: Date = Date()) -> Bool {
         guard settings.settings.notifications.dailyReportEnabled else { return false }
         let n = settings.settings.notifications
-        let now = Date()
         let weekly = n.reportPeriod == "weekly"
         if weekly {
             let wd = Calendar.current.component(.weekday, from: now)

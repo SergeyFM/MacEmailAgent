@@ -66,9 +66,9 @@ enum ReadingPane {
         return """
         <!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="\(policy)"><meta http-equiv="x-dns-prefetch-control" content="off"><style>
         body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,sans-serif;
-             font-size:14px;line-height:1.58;padding:18px 20px;margin:0;
+             font-size:14px;line-height:1.58;
              word-wrap:break-word;overflow-wrap:break-word}
-        .hdr{border-bottom:1px solid rgba(128,128,128,.24);padding-bottom:16px;margin-bottom:20px}
+        .hdr{border-bottom:1px solid rgba(128,128,128,.24)}
         .subj{font-size:19px;line-height:1.25;font-weight:650;letter-spacing:-.3px}
         .meta{font-size:12px;margin-top:12px;line-height:1.6}.meta span{opacity:.65}.meta strong{font-size:13px;font-weight:550}
         img{max-width:100%;height:auto}
@@ -78,7 +78,7 @@ enum ReadingPane {
         pre{white-space:pre-wrap;font-family:ui-monospace,Menlo,monospace;font-size:12px;
             margin:0;font:inherit}
         table{border-collapse:collapse}
-        </style></head><body>\(header)\(body)</body></html>
+        </style></head><body style="margin:0!important;padding:18px 22px!important;box-sizing:border-box!important">\(header)\(body)</body></html>
         """
     }
 
@@ -89,7 +89,7 @@ enum ReadingPane {
         if !m.to.isEmpty { lines += "<br><span>To: \(escape(m.to))</span>" }
         lines += "<br><span>\(escape(m.date.isEmpty ? "—" : prettyDate(m.date)))</span>"
         return """
-        <div class="hdr">
+        <div class="hdr" style="margin:0 0 20px!important;padding:0 0 16px!important">
           <div class="subj">\(escape(m.subject.isEmpty ? "(no subject)" : m.subject))</div>
           <div class="meta">\(lines)</div>
         </div>

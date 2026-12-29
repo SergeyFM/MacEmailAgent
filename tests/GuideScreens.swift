@@ -10,8 +10,8 @@ import AppKit
         defer { try? FileManager.default.removeItem(at: dir) }
         let ctx = try AppContext.make(directory: dir)
         try ctx.settings.update {
-            $0.accounts = [AccountSettings(id: "Studio", host: "imap.example.org", username: "team@example.org")]
-            $0.accounts.append(AccountSettings(id: "Home", host: "imap.example.org", username: "home@example.org"))
+            $0.accounts = [AccountSettings(id: "Studio", mailboxColor: "#6689AA", host: "imap.example.org", username: "team@example.org")]
+            $0.accounts.append(AccountSettings(id: "Home", mailboxColor: "#739780", host: "imap.example.org", username: "home@example.org"))
             $0.uiLayout.unifiedMailboxes = false
             $0.uiLayout.columnWidth1 = 212
             $0.uiLayout.columnWidth2 = 725
@@ -22,14 +22,22 @@ import AppKit
         for folder in ["INBOX","Archive","Drafts","Junk","Sent","Trash"] {
             try ctx.store.upsertMailbox(accountID: "Studio", name: folder, attributes: "", uidvalidity: 1, lastUID: rows.count)
         }
+        let today = Calendar.current.startOfDay(for: Date())
+        func date(_ minutes: Int) -> String {
+            ISO8601DateFormatter().string(from: today.addingTimeInterval(Double(minutes * 60)))
+        }
         for (i,pair) in rows.enumerated() {
-            var m = MailMessage(accountID: "Studio", uid: rows.count-i, mailbox: "INBOX", subject: pair.1, sender: "team\(i)@example.org", senderName: pair.0, to: "Studio <studio@example.org>", date: "Thu, 17 Sep 2026 \(18-i):30:00 +0000", bodyText: "Hello Studio,\n\nThe new catalogue is ready for print. Can you review the final proofs by Thursday at noon?\n\nPlease check\n\n• Cover and spine colours\n• Page numbers in the index\n• Delivery address for the first batch\n\nI’ll send the approved files to the printer on Friday.\n\nThank you,\nMina")
+            var m = MailMessage(accountID: "Studio", uid: rows.count-i, mailbox: "INBOX", subject: pair.1, sender: "team\(i)@example.org", senderName: pair.0, to: "Studio <studio@example.org>", date: date(610 - i * 19), bodyText: "Hello Studio,\n\nThe new catalogue is ready for print. Can you review the final proofs by Thursday at noon?\n\nPlease check\n\n• Cover and spine colours\n• Page numbers in the index\n• Delivery address for the first batch\n\nI’ll send the approved files to the printer on Friday.\n\nThank you,\nMina")
             m.flags = [0,4,7].contains(i) ? ["\\Flagged"] : []
             m.agentDone = i != 1 && i != 2
             try ctx.store.upsertMessage(m)
         }
         try ctx.store.upsertMailbox(accountID: "Home", name: "INBOX", attributes: "", uidvalidity: 1, lastUID: 1)
-        try ctx.store.upsertMessage(MailMessage(accountID: "Home", uid: 1, mailbox: "INBOX", subject: "Piano lesson", sender: "music@example.org", senderName: "Rose Hill", to: "home@example.org", date: "Thu, 17 Sep 2026 16:40:00 +0000", bodyText: "Our lesson starts at 5 on Friday."))
+        try ctx.store.upsertMessage(MailMessage(accountID: "Home", uid: 1, mailbox: "INBOX", subject: "Piano lesson", sender: "music@example.org", senderName: "Rose Hill", to: "home@example.org", date: date(580), bodyText: "Our lesson starts at 5 on Friday."))
+        try ctx.store.upsertMessage(MailMessage(accountID: "Studio", uid: 13, mailbox: "Junk", subject: "Weekend sale", sender: "shop@example.org", date: date(300), agentDone: true))
+        for (index, kind) in ["lesson", "lesson", "attention"].enumerated() {
+            try ctx.store.addNote(NoteRow(accountID: "Studio", uid: index + 1, mailbox: "INBOX", kind: kind, text: ["spam: Discount campaign", "legitimate: Order receipt", "Needs attention: Deadline"][index]))
+        }
         try ctx.store.addChatMessage(role: "user", content: "What are my new emails about?")
         try ctx.store.addChatMessage(role: "assistant", content: "#10 Mina needs your approval on the catalogue proofs by Thursday at noon.\n#11 The design team shared a revised palette.\n#12 Jules has an update on the studio keys.")
         let window = NSWindow(contentRect: NSRect(x:0,y:0,width:1340,height:760), styleMask: [.titled,.resizable,.closable,.miniaturizable], backing:.buffered,defer:false)
@@ -55,6 +63,7 @@ import AppKit
         let mode = tree(main.view).compactMap { $0 as? NSSegmentedControl }.first!
         mode.selectedSegment = 1
         mode.sendAction(mode.action, to: mode.target)
+        main.revealMessage("10")
         try await shot("unified")
         let settings = SettingsPaneController(ctx:ctx)
         window.toolbar = nil
@@ -66,6 +75,8 @@ import AppKit
         try await shot("models")
         tree(settings.view).compactMap { $0 as? NSTableView }.first?.selectRowIndexes([3],byExtendingSelection:false)
         try await shot("agents")
+        tree(settings.view).compactMap { $0 as? NSTableView }.first?.selectRowIndexes([4],byExtendingSelection:false)
+        try await shot("reports")
         window.orderOut(nil)
     }
 }

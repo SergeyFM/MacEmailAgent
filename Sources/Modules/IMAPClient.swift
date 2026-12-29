@@ -221,6 +221,7 @@ actor IMAPClient {
             c.cancel()   // unblock the connect continuation so the group exits
             throw error
         }
+        if Task.isCancelled { c.cancel(); throw CancellationError() }
         conn = c
         greeting = (try? await readLine(timeoutSeconds: timeoutSeconds)) ?? ""
         log("connected to \(label): \(greeting.prefix(120))", "imap")
@@ -258,6 +259,7 @@ actor IMAPClient {
     private let trace: Bool = ProcessInfo.processInfo.environment["MEA_IMAP_TRACE"] == "1"
 
     private func sendLine(_ line: String) async throws {
+        try Task.checkCancellation()
         guard let c = conn else { throw IMAPError.notConnected }
         if trace && !line.uppercased().contains("LOGIN") && !line.uppercased().contains("AUTHENTICATE") { FileHandle.standardError.write(("IMAPTRACE > " + line.prefix(160) + "\n").data(using: .utf8)!) }
         let data = Data((line + "\r\n").utf8)
@@ -273,6 +275,7 @@ actor IMAPClient {
     }
 
     private func readChunk(timeoutSeconds: Int = 60) async throws -> Data {
+        try Task.checkCancellation()
         guard let c = conn else { throw IMAPError.notConnected }
         // NOTE: no early "drain rx" here — readLine re-appends whatever comes
         // back, so draining buffered bytes that still lack a newline turned
@@ -320,6 +323,7 @@ actor IMAPClient {
     }
 
     private func readLine(timeoutSeconds: Int = 60) async throws -> String {
+        try Task.checkCancellation()
         while true {
             if let idx = rx.firstIndex(of: 0x0A) {
                 var line = rx.subdata(in: rx.startIndex..<idx)

@@ -53,6 +53,24 @@ final class AgentLoop {
     private var activeFull = false
     private var pendingFull = false
     private var pendingMoves: Set<String> = []   // "accountID|uid"
+    private var listener: Task<Void, Never>?
+    private var listenForCommands = false
+    @LockedValue private(set) var forcedStop = false
+
+    @discardableResult
+    private func resumeCommands() -> Bool {
+        workQueue.sync {
+            guard !Task.isCancelled, !((running || receiving) && isStopped) else { return false }
+            stopImmediate = false
+            stopGraceful = false
+            forcedStop = false
+            if listenForCommands, listener == nil, let ctx {
+                listener = Task { await ctx.telegram.listen(in: ctx) }
+            }
+            return true
+        }
+    }
+
     private var passTask: Task<Void, Never>?
     @LockedValue private var stopImmediate = false
     @LockedValue private var stopGraceful = false
@@ -60,7 +78,19 @@ final class AgentLoop {
     // (nil while off or stopped) and the last execution's error — cleared
     // when a pass completes without one.
     @LockedValue private(set) var nextRunDate: Date?
-    @LockedValue private(set) var lastSummary: String?
+    @LockedValue private(set) var lastActivity: RunActivity?
+    @LockedValue private(set) var lastReview: RunActivity?
+    var lastSummary: String? { lastActivity?.summary }
+
+    private func publish(_ snapshot: RunActivity, in ctx: AppContext) {
+        var activity = snapshot
+        activity.finished = Date()
+        activity.pending = try? ctx.settings.settings.accounts.reduce(0) {
+            try $0 + ctx.store.count(accountID: $1.id, pendingOnly: true)
+        }
+        if !activity.reviews.isEmpty { lastReview = activity }
+        lastActivity = activity
+    }
     @LockedValue private(set) var lastRunError: String?
 
     var isRunning: Bool { running }
@@ -78,6 +108,8 @@ final class AgentLoop {
         guard ctx != nil, !running else { return }
         stopImmediate = false
         stopGraceful = false
+        listenForCommands = !MailStoreSupportDirectory.isTest
+        resumeCommands()
         scheduleTimer()
     }
 
@@ -128,7 +160,7 @@ final class AgentLoop {
         } ?? ctx.settings.settings.accounts
         guard !targets.isEmpty else { return result }
         let accepted = workQueue.sync {
-            guard !receiving && !running else { return false }
+            guard !Task.isCancelled, !receiving && !running else { return false }
             receiving = true
             stopImmediate = false
             stopGraceful = false
@@ -144,7 +176,7 @@ final class AgentLoop {
         let present = onManualSync
         await present?(.started)
         ctx.log.append(category: "mail", message: "receive now: \(targets.map { $0.id }.joined(separator: ", "))")
-        lastSummary = nil
+        var activity = RunActivity()
         for acc in targets {
             if isStopped { break }   // red stop: nothing left to fetch
             let t = Task { await syncAccount(acc) }
@@ -159,7 +191,11 @@ final class AgentLoop {
         }
         syncTasks = []
         result.stopped = isStopped
-        lastSummary = result.summary
+        activity.checked = result.checked
+        activity.arrivals = result.arrivals
+        activity.stopped = result.stopped
+        activity.incomplete = !result.failures.isEmpty
+        publish(activity, in: ctx)
         if result.failures.isEmpty && accountErrors.isEmpty && (lastRunError?.contains("connection") == true || lastRunError?.hasPrefix("sync ") == true) { lastRunError = nil }
         // A clean up-to-date sync logs nothing on its own; this line is
         // the proof of work for the toolbar button (v0.23.0).
@@ -179,19 +215,22 @@ final class AgentLoop {
         }
         timer?.invalidate()
         timer = nil
-        guard let ctx, ctx.settings.settings.llm.autoRun else {
+        guard let ctx, !isStopped, ctx.settings.settings.llm.autoRun else {
             nextRunDate = nil
             ctx?.log.append(category: "agent", message: "agent timer: off (autoRun=false — manual iterations only)")
             return
         }
         let interval = TimeInterval(max(10, ctx.settings.settings.llm.agentTickSeconds))
-        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
-            self?.nextRunDate = Date().addingTimeInterval(interval)
-            self?.tick()
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] timer in
+            guard let self, let ctx = self.ctx else { timer.invalidate(); return }
+            timer.fireDate = ctx.reports.nextCheck(after: Date(), interval: interval)
+            self.nextRunDate = timer.fireDate
+            self.tick()
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
-        nextRunDate = Date().addingTimeInterval(interval)
+        t.fireDate = ctx.reports.nextCheck(after: Date(), interval: interval)
+        nextRunDate = t.fireDate
         ctx.log.append(category: "agent", message: "agent timer: on (every \(Int(interval))s)")
     }
 
@@ -199,9 +238,7 @@ final class AgentLoop {
     /// (the log line names it, so a pass started by a user move is distinct
     /// from a toolbar click, v0.25.6).
     func runNow(reason: String = "manual (Run now)") {
-        guard ctx != nil, !(running && isStopped) else { return }
-        stopImmediate = false
-        stopGraceful = false
+        guard ctx != nil, resumeCommands() else { return }
         ctx?.log.append(category: "agent", message: "agent wake: \(reason)")
         tick(manual: true)
     }
@@ -234,13 +271,8 @@ final class AgentLoop {
     /// persists the choice (SPEC §6.1).
     func setAutoRun(_ on: Bool) {
         guard let ctx else { return }
+        guard !on || resumeCommands() else { return }
         try? ctx.settings.update { $0.llm.autoRun = on }
-        if on {
-            // Turning the tumbler on resumes iterations: a previous Stop must
-            // not leave the fresh timer ticking into a no-op pass.
-            stopImmediate = false
-            stopGraceful = false
-        }
         scheduleTimer()
     }
 
@@ -251,17 +283,29 @@ final class AgentLoop {
         timer?.invalidate()
         timer = nil
         nextRunDate = nil
-        setAutoRun(false)
         if immediate {
-            stopImmediate = true
-            workQueue.sync { passTask }?.cancel()
-            Task { await ctx.sync.disconnect() }
+            // Signal cancellation before preferences I/O. Drop coalesced wakes,
+            // keeping unfinished database tasks available for the next run.
+            let (pass, polling) = workQueue.sync {
+                stopImmediate = true
+                forcedStop = true
+                pendingMoves.removeAll()
+                pendingFull = false
+                defer { listener = nil }
+                return (passTask, listener)
+            }
+            pass?.cancel()
+            polling?.cancel()
+            ctx.jobs.cancelAll()
+            Task(priority: .high) { await ctx.sync.disconnect() }
             ctx.llm.cancelCurrent()
             for t in syncTasks { t.cancel() }   // v0.24.0: red stop halts mail
             syncTasks = []
+            setAutoRun(false)
             ctx.log.append(category: "agent", level: .warn, message: "agent stop — immediate (cancels at nearest boundary)")
         } else {
             stopGraceful = true
+            setAutoRun(false)
             ctx.log.append(category: "agent", level: .warn, message: "agent stop — after task (current task will finish)")
         }
     }
@@ -291,6 +335,7 @@ final class AgentLoop {
         ctx?.log.append(category: "agent", message: "agent wake: \(reason)")
         workQueue.async { [weak self] in
             guard let self else { return }
+            guard !self.forcedStop else { return }
             if !self.running && !self.receiving { self.stopImmediate = false; self.stopGraceful = false }
             if self.running {
                 if self.pendingFull { return }          // the full pass will drain it
@@ -350,6 +395,12 @@ final class AgentLoop {
     func runPass(drainTasks: Bool = true, only: Set<String>? = nil) async {
         guard let ctx else { return }
         var hadError = false
+        var activity = RunActivity()
+        defer {
+            activity.stopped = isStopped || Task.isCancelled
+            activity.incomplete = hadError
+            publish(activity, in: ctx)
+        }
         let accounts = ctx.settings.settings.accounts
         if let only {
             ctx.log.append(category: "agent",
@@ -364,7 +415,10 @@ final class AgentLoop {
         if only == nil {
             for acc in accounts {
                 if isStopped { break }
-                if await syncAccount(acc).error != nil { hadError = true }
+                let report = await syncAccount(acc)
+                activity.checked += 1
+                activity.arrivals += report.newUIDs.count
+                if report.error != nil { hadError = true }
             }
         }
         // 2. Queue pending messages (agent_done = 0 → the UI checkbox state).
@@ -384,16 +438,14 @@ final class AgentLoop {
                 }
             }
             let qn = ctx.tasks.queuedCount()
-            lastSummary = qn == 0 ? "No pending mail" : nil
             ctx.log.append(category: "agent", message: "pass queue: \(qn) task(s) ready")
         }
         // A message-specific error must not strand every older message.
         // Leave retries to a later pass. A model outage affects the whole
         // backlog, so pause model work instead of hammering the endpoint.
         var skipped = Set<Int64>()
-        var processed = 0
         var modelOffline = false
-        while !isStopped && drainTasks {
+        while !isStopped && !Task.isCancelled && drainTasks {
             let task: TaskRow
             do {
                 guard let next = try ctx.store.nextTask(only: only, excluding: skipped,
@@ -407,9 +459,17 @@ final class AgentLoop {
             }
             setWorkingMessage((task.accountID, task.mailbox, task.uid))
             do {
-                try await handleTask(task)
+                if let review = try await handleTask(task) {
+                    activity.record(review)
+                } else {
+                    switch task.kind {
+                    case TaskKind.learnExisting: activity.other.append("Mailbox learning complete")
+                    case TaskKind.dailyReport: activity.other.append("Report sent")
+                    case TaskKind.chatReply: activity.other.append("Chat answered")
+                    default: break
+                    }
+                }
                 try ctx.tasks.markDone(task)
-                processed += 1
             } catch {
                 if stopImmediate || Task.isCancelled {
                     try? ctx.tasks.interrupt(task)
@@ -428,16 +488,17 @@ final class AgentLoop {
             let accIDs = Set(only.filter { $0 != "aux" }.compactMap { $0.split(separator: "|").first.map(String.init) })
             for acc in accounts where accIDs.contains(acc.id) {
                 if isStopped { break }
-                if await syncAccount(acc).error != nil { hadError = true }
+                let report = await syncAccount(acc)
+                activity.checked += 1
+                activity.arrivals += report.newUIDs.count
+                if report.error != nil { hadError = true }
             }
-            ctx.log.append(category: "agentpass", message: "agent pass finished (scoped: \(processed) task(s))")
+            ctx.log.append(category: "agentpass", message: "agent pass finished (scoped: \(activity.reviews.count) reviewed)")
             if !hadError && accountErrors.isEmpty && !only.contains("aux") {
                 lastRunError = nil
-                lastSummary = "Reviewed \(processed) correction(s)"
             }
             return
         }
-        if processed > 0 { lastSummary = "Completed \(processed) task(s)" }
         // 3b. Sync again after processing (v0.25.4 request): a pass is
         // sync → process → sync, so moves, flags and new server state
         // created while the agent worked are visible to the next pass
@@ -445,7 +506,10 @@ final class AgentLoop {
         if !isStopped && drainTasks {
             for acc in accounts {
                 if isStopped { break }
-                if await syncAccount(acc).error != nil { hadError = true }
+                let report = await syncAccount(acc)
+                activity.checked += 1
+                activity.arrivals += report.newUIDs.count
+                if report.error != nil { hadError = true }
             }
         }
         // 3c. Repair stored raw sources that are bare "{n}" literal markers
@@ -463,7 +527,7 @@ final class AgentLoop {
             }
         }
         if !isStopped && !hadError && drainTasks && ctx.reports.isDue() {
-            do { try await ctx.reports.run() }
+            do { try await ctx.reports.run(); activity.other.append("Report sent") }
             catch { lastRunError = "Report: \(error)"; hadError = true }
         }
         ctx.log.append(category: "agentpass",
@@ -533,7 +597,7 @@ final class AgentLoop {
             accountErrors[acc.id] = nil
             await ctx.notifier.connectionRestored(accountID: acc.id)
         } catch {
-            if stopImmediate { return report }
+            if stopImmediate || Task.isCancelled { return report }
             try? ctx.store.bumpCounter("errors")
             accountErrors[acc.id] = "couldn't reach \(acc.host)"
             lastRunError = "\(acc.id) · no connection to \(acc.host): \(error)"
@@ -546,11 +610,11 @@ final class AgentLoop {
 
     // MARK: Task handlers
 
-    func handleTask(_ task: TaskRow) async throws {
-        guard let ctx else { return }
+    private func handleTask(_ task: TaskRow) async throws -> RunActivity.Review? {
+        guard let ctx else { return nil }
         switch task.kind {
         case TaskKind.classifyMessage:
-            try await processMessage(task)
+            return try await processMessage(task)
         case TaskKind.learnExisting:
             _ = try ctx.learning.learnFromCurrentMailbox(accountID: task.accountID)
         case TaskKind.dailyReport:
@@ -562,17 +626,18 @@ final class AgentLoop {
         default:
             throw AgentError.simple("unknown task kind '\(task.kind)'")
         }
+        return nil
     }
 
     /// Respect user moves, compare mixed feedback when available, then classify.
-    private func processMessage(_ task: TaskRow) async throws {
-        guard let ctx else { return }
+    private func processMessage(_ task: TaskRow) async throws -> RunActivity.Review? {
+        guard let ctx else { return nil }
         guard let stored = try ctx.store.message(accountID: task.accountID, uid: task.uid, mailbox: task.mailbox) else {
             ctx.log.append(category: "agent", level: .warn, message: "classify uid \(task.uid): not in store — skipping")
-            return
+            return nil
         }
         guard accountErrors[task.accountID] == nil, !stored.agentDone, !stored.isDeleted,
-              ctx.settings.settings.accounts.contains(where: { $0.id == task.accountID }) else { return }
+              ctx.settings.settings.accounts.contains(where: { $0.id == task.accountID }) else { return nil }
         let spamMB = ctx.sync.spamMailbox(accountID: task.accountID)
         let userMove = stored.agentDoneBy == "learn" || stored.agentDoneBy == "once" ||
             (stored.agentDoneBy != "recheck" && hasUserMoveExample(accountID: stored.accountID, uid: stored.uid, mailbox: stored.mailbox))
@@ -584,10 +649,12 @@ final class AgentLoop {
         }
         try Task.checkCancellation()
         guard let m = try ctx.store.message(accountID: task.accountID, uid: task.uid, mailbox: task.mailbox),
-              m.shortID == stored.shortID, !m.agentDone, !m.isDeleted else { return }
+              m.shortID == stored.shortID, !m.agentDone, !m.isDeleted else { return nil }
+        var review = RunActivity.Review(m, .inSpam, "This message was already in the designated Spam folder.")
         var destination = m.mailbox
         var destinationUID = m.uid
         if userMove {
+            review = .init(m, .correction, "Your move to \(m.mailbox) took priority over automatic sorting.")
             if m.agentDoneBy == "learn" {
                 do {
                     try await learnCorrection(m, spam: m.mailbox == spamMB)
@@ -605,7 +672,7 @@ final class AgentLoop {
             let verdict = try await classify(m)
             try Task.checkCancellation()
             guard !stopImmediate, let current = try ctx.store.message(accountID: m.accountID, uid: m.uid, mailbox: m.mailbox),
-                  !current.agentDone, !current.isDeleted, current.shortID == m.shortID, current.agentDoneBy == m.agentDoneBy else { return }
+                  !current.agentDone, !current.isDeleted, current.shortID == m.shortID, current.agentDoneBy == m.agentDoneBy else { return nil }
             let controls = ctx.settings.settings.prompts
             let reviewOnly = (verdict.kind == "spam" && !controls.moveSpam) || (verdict.kind == "important" && !controls.applyStars)
             let label = verdict.kind == "important" ? "attention" : verdict.kind
@@ -640,8 +707,15 @@ final class AgentLoop {
                 let body = "\(m.localMailDate)\nFrom: \(from)\nSubject: \(subject)\nWhy: \(line(verdict.reason, fallback: "Needs attention"))"
                 _ = await ctx.notifier.post(id: "important-\(m.shortHex)", title: title, body: body)
                 try Task.checkCancellation()
-                if ctx.telegram.isConfigured { await ctx.telegram.send(title + "\n" + body) }
+                await ctx.notifier.mirrorAlert(title + "\n" + body)
             }
+            let decision: RunActivity.Decision
+            switch verdict.kind {
+            case "spam": decision = reviewOnly ? .suggestSpam : .spam
+            case "important": decision = current.isFlagged ? .alreadyStarred : reviewOnly ? .suggestStar : .starred
+            default: decision = .ordinary
+            }
+            review = .init(m, decision, verdict.reason)
             var note = NoteRow()
             note.accountID = m.accountID
             note.uid = destinationUID
@@ -651,6 +725,7 @@ final class AgentLoop {
             try ctx.store.addNote(note)
         }
         try ctx.store.setAgentDone(accountID: m.accountID, uid: destinationUID, done: true, by: "agent", mailbox: destination)
+        return review
     }
 
     static func chatToolNames(_ all: [String]) -> [String] {
@@ -925,6 +1000,7 @@ final class AgentLoop {
         var outcome = TurnOutcome()
         var steps = 0
         while steps < max(1, budget) {
+            try Task.checkCancellation()
             if stopImmediate {
                 ctx.log.append(category: "agent", level: .warn, message: "agent stop — immediate (inside LLM turn)")
                 return outcome
@@ -936,6 +1012,7 @@ final class AgentLoop {
                                    content: resp.text.isEmpty ? nil : resp.text,
                                    toolCalls: resp.toolCalls))
             for tc in resp.toolCalls {
+                try Task.checkCancellation()
                 steps += 1
                 if stopImmediate {
                     ctx.log.append(category: "agent", level: .warn, message: "agent stop — immediate (between tool calls)")

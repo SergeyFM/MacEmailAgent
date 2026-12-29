@@ -61,11 +61,13 @@ Save a correction immediately and let the local model extract a narrow lesson. S
 
 ## Stay in control while the app works
 
+Show today’s Inbox and Spam counts across accounts in the blue status, even before the first check. Click it for per-account totals. Show when the agent finished or stopped, how many messages it reviewed, how many it moved to Spam or starred and how many still need review. Separate suggestions from actions. Click the summary to see subjects, decisions and reasons, then click any available ID to open the message.
+
 Launch quietly with cached mail and the timer off by default. Offer a startup preference to restore its previous state. Show the interval, countdown, current activity and errors in the status area. Give me access to common controls from the menu bar.
 
 Keep Sync and Run compact. Animate each whenever its work is active, including scheduled work and learning. Prevent duplicate starts, highlight the current row legibly and update open folders immediately. I can switch folders while work continues.
 
-**Red Stop** first shows a warning dialog asking “Stop all activity?” It explains that confirming will interrupt current work and disable the timer. **Cancel** leaves everything running. **Stop Everything** immediately cancels all active work, including mail transfers, model requests, learning and reporting. It disables the timer, prevents queued work from restarting automatically and logs the stop.
+**Red Stop** has a transparent hinged cover. Click once to open it. Click elsewhere, press Escape or switch windows to close it without interrupting work. Click the exposed button to stop immediately. Menu and keyboard Stop ask for confirmation. Cancel active mail transfers, cleanup, model requests, learning, reports and active or queued chat. Disable the timer, log the stop and pause Telegram commands until Run, timer activation or relaunch. Keep unfinished decisions pending. Server actions already accepted cannot be undone.
 
 **Finish & stop** completes the current safe unit of work, such as a mailbox transfer, move or database write, before stopping. Preserve unfinished work for a later run.
 
@@ -92,7 +94,7 @@ Let me resize the window, columns and panes and restore the layout after reopeni
 ## Everyday checks before calling the app ready
 
 1. **Background monitoring.** Enable the timer, close the main window and receive spam, an ordinary message and an important message. Without opening the window or pressing Run, verify the spam moves, the ordinary message stays in Inbox, an important-mail alert arrives and the scheduled report counts all three correctly.
-2. **Confirm or cancel a stop.** During a scheduled run, click Red Stop and cancel. Work continues. Repeat and confirm. All activity stops and the next scheduled interval passes without a restart.
+2. **Confirm or cancel a stop.** During a scheduled run, click Red Stop once and then elsewhere. Work continues. Click Red Stop twice. The agent interrupts the run and the next scheduled interval passes without a restart.
 3. **Three pending messages.** With the timer off, sync three new messages. Read one. All three are still pending. Click Run. Each gets an observable outcome, newest first. A second run leaves completed mail alone.
 4. **One correction with a backlog.** Leave three new messages pending. Drag an older Done, starred message to Spam. Only that message moves and teaches. Check Spam immediately, sync again and reopen the app. There is one copy and the three pending messages remain untouched.
 5. **Bulk correction and exception.** Select several messages across a scroll boundary and drag them to Spam. Verify each move and lesson. Restore one with **once** and another with **learn**. Only the latter changes future guidance.

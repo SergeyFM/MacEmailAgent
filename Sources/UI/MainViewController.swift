@@ -439,6 +439,7 @@ final class MainViewController: NSViewController {
     // v0.25.4: the Run-now item is a glyph view too — spinning gear while
     // the agent loop works, play glyph at rest (engine state, not clicks).
     // v0.25.5: standard bordered item + ToolbarBusySpinner like Sync.
+    private weak var guardedStop: GuardedStopButton?
     private var runItem: NSToolbarItem?
     private var runSpinner: ToolbarBusySpinner?
     private var runBusy = false
@@ -462,7 +463,6 @@ final class MainViewController: NSViewController {
     // v0.20.0: the unified toolbar floats over the content view, so the
     // pane buttons need its height added on every layout pass.
     private var sourceButtonTopC: NSLayoutConstraint!
-    private var attachmentStackTopC: NSLayoutConstraint!
     private var sourceCloseButtonTopC: NSLayoutConstraint!
     private weak var rightPane: NSView?   // v0.20.0: z-order lift for the
                                            // pane controls above the webView
@@ -481,6 +481,11 @@ final class MainViewController: NSViewController {
     private var previewInfoLabel: NSTextField!
     private var emptyLabel: NSTextField!
     private var statusField: NSTextField!
+    private let activityButton = NSButton()
+    private var activityLeading: NSLayoutConstraint!
+    private let activityPopover = NSPopover()
+    private var dailySnapshot: (day: DateInterval, revision: UInt64, folders: [String: String],
+                                counts: [String: MailStore.DailyCounts])?
     private var nextFollowTime: CFTimeInterval = 0
     private struct StarBatch {
         let account: String
@@ -523,6 +528,7 @@ final class MainViewController: NSViewController {
     private var currentAccount = ""
     private var unified = false
     private var catalog = [UnifiedFolder]()
+    private var mailboxTints = [String: NSColor]()
     private var accountLabels = [String: String]()
     private var messageLayoutKey: String { unified ? "messagesUnified" : "messages" }
     private var activePaths: [String: String] {
@@ -891,6 +897,7 @@ final class MainViewController: NSViewController {
         previewContainer.addSubview(previewCloseButton)
         webView = WKWebView(frame: .zero, configuration: ReadingNetworkPolicy.configuration())
         webView.translatesAutoresizingMaskIntoConstraints = false
+        webView.clipsToBounds = true
         webView.navigationDelegate = self
         // The web document's minimum width must not stretch the window: the
         // reading pane is the split view's remainder, so anything with a
@@ -905,14 +912,26 @@ final class MainViewController: NSViewController {
         statusField.font = .systemFont(ofSize: 12, weight: .medium)
         statusField.textColor = .secondaryLabelColor
         statusField.lineBreakMode = .byTruncatingTail
-        // Never let the status text's intrinsic width drive the window
-        // width: the field is pinned edge-to-edge (v0.14.6).
-        statusField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        statusField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        statusField.identifier = .init("folderStatus")
+        statusField.setContentCompressionResistancePriority(.init(600), for: .horizontal)
         root.addSubview(statusField)
+        activityButton.translatesAutoresizingMaskIntoConstraints = false
+        activityButton.isBordered = false
+        activityButton.title = ""
+        activityButton.font = .systemFont(ofSize: 12, weight: .semibold)
+        activityButton.contentTintColor = .controlAccentColor
+        activityButton.lineBreakMode = .byTruncatingTail
+        activityButton.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        activityButton.target = self
+        activityButton.action = #selector(showRunActivity)
+        activityButton.identifier = .init("runActivity")
+        root.addSubview(activityButton)
+        activityLeading = activityButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 440)
         learningButton.translatesAutoresizingMaskIntoConstraints = false
         learningButton.bezelStyle = .inline
         learningButton.controlSize = .small
+        learningButton.setContentCompressionResistancePriority(.init(800), for: .horizontal)
+        learningButton.lineBreakMode = .byTruncatingTail
         learningButton.title = "Learning"
         learningButton.target = self
         learningButton.action = #selector(showLearning)
@@ -964,17 +983,8 @@ final class MainViewController: NSViewController {
         let scTop = sourceCloseButton.topAnchor.constraint(equalTo: right.topAnchor, constant: 4)
         sourceButtonTopC = sbTop
         sourceCloseButtonTopC = scTop
-        // v0.25.4 batch 5: the chip strip rides BELOW the floating controls
-        // (same treatment as the source pane in v0.25.0). On one row the
-        // chips either slid under the menu or compressed to slivers at
-        // narrow panes; below it they always get the full pane width. The
-        // constant flips to 4 while the strip is hidden (see viewDidLayout).
-        let astTop = attachmentStack.topAnchor.constraint(equalTo: right.topAnchor, constant: 34)
-        attachmentStackTopC = astTop
-        // v0.25.4: the chip strip rides below the floating controls, so it
-        // spans the whole pane — the old guard against the view-mode menu
-        // belonged to the shared-row layout and squeezed the chips to an
-        // ellipsis at narrow panes.
+        // Reserve the controls' full height even when the attachment strip is empty.
+        let astTop = attachmentStack.topAnchor.constraint(equalTo: sourceButton.bottomAnchor, constant: 6)
         let attTrailConstraint = attachmentStack.trailingAnchor.constraint(
             equalTo: right.trailingAnchor, constant: -6)
         NSLayoutConstraint.activate([
@@ -1030,10 +1040,7 @@ final class MainViewController: NSViewController {
             webView.leadingAnchor.constraint(equalTo: right.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: right.trailingAnchor),
             webView.bottomAnchor.constraint(equalTo: right.bottomAnchor),
-            // v0.25.0: start below the header controls (the view-mode popup
-            // and the { } / ✕ buttons sit at right.top+4, 28 pt tall) —
-            // pinned to the pane top the raw text ran under them.
-            sourceScroll.topAnchor.constraint(equalTo: right.topAnchor, constant: 36),
+            sourceScroll.topAnchor.constraint(equalTo: sourceCloseButton.bottomAnchor, constant: 6),
             sourceScroll.leadingAnchor.constraint(equalTo: right.leadingAnchor),
             sourceScroll.trailingAnchor.constraint(equalTo: right.trailingAnchor),
             sourceScroll.bottomAnchor.constraint(equalTo: right.bottomAnchor),
@@ -1048,9 +1055,11 @@ final class MainViewController: NSViewController {
             viewModeButton.centerYAnchor.constraint(equalTo: sourceButton.centerYAnchor),
             viewModeButton.trailingAnchor.constraint(equalTo: sourceButton.leadingAnchor, constant: -6),
 
-            statusField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
-            statusField.trailingAnchor.constraint(equalTo: learningButton.leadingAnchor, constant: -8),
-            learningButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+            statusField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
+            statusField.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -14),
+            activityLeading,
+            activityButton.centerYAnchor.constraint(equalTo: statusField.centerYAnchor),
+            learningButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
             learningButton.centerYAnchor.constraint(equalTo: statusField.centerYAnchor),
             statusField.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -6),
             mainSplit.bottomAnchor.constraint(equalTo: statusField.topAnchor, constant: -4),
@@ -1065,6 +1074,30 @@ final class MainViewController: NSViewController {
         root.frame = NSRect(x: 0, y: 0, width: 1250, height: 780)
         relayoutMiddlePanels()
         self.view = root
+    }
+
+    override func viewWillLayout() {
+        super.viewWillLayout()
+        layoutStatusBar()
+    }
+
+    private func layoutStatusBar() {
+        guard let activityLeading, let root = statusField.superview else { return }
+        let gap: CGFloat = 14
+        let right = root.bounds.width - gap
+        let greyEnd = gap + ceil(statusField.intrinsicContentSize.width)
+        let blueWidth = ceil(activityButton.intrinsicContentSize.width)
+        let learningWidth = ceil(learningButton.intrinsicContentSize.width)
+        let preferred = max(440, greyEnd + gap)
+        // Drop Learning before squeezing the link towards the grey text.
+        // Measure hidden controls too so widening the window restores them.
+        let hasActivity = !activityButton.title.isEmpty
+        let spaceNeeded = hasActivity ? preferred + blueWidth : greyEnd
+        learningButton.isHidden = spaceNeeded + gap + learningWidth > right
+        let x = min(preferred, right - blueWidth)
+        activityButton.isHidden = !hasActivity || x < greyEnd + gap
+        let position = activityButton.isHidden ? gap : x
+        if activityLeading.constant != position { activityLeading.constant = position }
     }
 
     override func viewDidLayout() {
@@ -1101,13 +1134,6 @@ final class MainViewController: NSViewController {
             if sourceButtonTopC.constant != off {
                 sourceButtonTopC.constant = off
                 sourceCloseButtonTopC.constant = off
-            }
-            // The chip strip sits below the floating controls when it has
-            // chips, and tucks back under them when it is empty.
-            if attachmentStackTopC != nil {
-                let want = (attachmentStack.isHidden || attachmentStack.arrangedSubviews.isEmpty)
-                    ? off + 4 : off + 34
-                if attachmentStackTopC.constant != want { attachmentStackTopC.constant = want }
             }
         }
         if !dividersPlaced, mainSplit.bounds.width > 400 {
@@ -1460,6 +1486,12 @@ final class MainViewController: NSViewController {
     private func refreshAll(focus: (String, String)? = nil, switching: Bool = false) {
         let accounts = ctx.settings.settings.accounts
         let oldLabels = accountLabels
+        let oldTints = mailboxTints
+        mailboxTints = [:]
+        for account in accounts {
+            mailboxTints[account.id] = account.displayColor.withAlphaComponent(0.30)
+        }
+        let colorsChanged = oldTints != mailboxTints
         let oldPaths = activePaths
         let counts = (try? ctx.store.visibleCounts()) ?? [:]
         let duplicates = Dictionary(grouping: accounts, by: \.username)
@@ -1491,7 +1523,7 @@ final class MainViewController: NSViewController {
                                       count: counts[acc.id]?[mb.name] ?? 0, isHeader: false))
             }
         }
-        let changed = rows != folderRows || catalog != oldCatalog || oldLabels != accountLabels
+        let changed = colorsChanged || rows != folderRows || catalog != oldCatalog || oldLabels != accountLabels
         folderRows = rows
         let valid = switching || oldPaths.isEmpty ? nil : rows.firstIndex { !$0.isHeader && $0.accountID == currentAccount && $0.name == currentFolder }
         let preferred = focus.flatMap { folderIndex(account: $0.0, path: $0.1) }
@@ -1502,7 +1534,7 @@ final class MainViewController: NSViewController {
             folderTable.selectRowIndexes([selected], byExtendingSelection: false)
         }
         updatingTables = false
-        if valid != nil && (oldPaths != activePaths || oldLabels != accountLabels) {
+        if valid != nil && (colorsChanged || oldPaths != activePaths || oldLabels != accountLabels) {
             reloadMessages(preserveSelection: true)
         } else if valid == nil || (changed && messages.isEmpty && !isSearchMode) {
             let folder = selected.map { rows[$0] }
@@ -1630,6 +1662,46 @@ final class MainViewController: NSViewController {
         setRunBusy(ctx.loop.running || !moveTasks.isEmpty)
     }
 
+    private func refreshDailyStatus() {
+        guard let day = Calendar.current.dateInterval(of: .day, for: Date()) else { return }
+        let revision = ctx.store.db.messageRevision
+        var folders = [String: String]()
+        for account in ctx.settings.settings.accounts {
+            folders[account.id] = ctx.sync.spamMailbox(accountID: account.id)
+        }
+        if let snapshot = dailySnapshot, snapshot.day == day, snapshot.revision == revision,
+           snapshot.folders == folders { return }
+        guard let counts = try? ctx.store.dailyCounts(day: day, spamFolders: folders) else {
+            dailySnapshot = nil
+            activityButton.title = "Today · Count unavailable  ›"
+            activityButton.toolTip = "Show recent activity"
+            return
+        }
+        dailySnapshot = (day, revision, folders, counts)
+        let total = counts.values.reduce(into: MailStore.DailyCounts()) { sum, count in
+            sum.inbox += count.inbox
+            sum.spam += count.spam
+        }
+        let title = total.summary + "  ›"
+        if activityButton.title != title { activityButton.title = title }
+        activityButton.toolTip = "Mail dated today in Inbox and Spam across all accounts. Click for mailbox totals and recent decisions."
+    }
+
+    @objc private func showRunActivity() {
+        if activityPopover.isShown { activityPopover.performClose(nil); return }
+        refreshDailyStatus()
+        activityPopover.behavior = .transient
+        activityPopover.contentViewController = RunActivityController(activity: ctx.loop.lastActivity,
+            previous: ctx.loop.lastReview, labels: accountLabels, today: dailySnapshot?.counts) { [weak self] id in
+            guard let self, let m = try? self.ctx.store.message(shortHex: id),
+                  self.accountLabels[m.accountID] != nil else { return false }
+            self.activityPopover.performClose(nil)
+            self.revealMessage(id)
+            return true
+        }
+        activityPopover.show(relativeTo: activityButton.bounds, of: activityButton, preferredEdge: .maxY)
+    }
+
     private func updateStatus() {
         updateReceiveButton()
         updateAgentButton()
@@ -1638,13 +1710,17 @@ final class MainViewController: NSViewController {
         if !updatingTables && listedRevision != ctx.store.db.messageRevision {
             reloadMessages(preserveSelection: true, refreshStatus: false)
         }
-        let q = ctx.tasks.queuedCount()
+        refreshDailyStatus()
         let pending = activePaths.reduce(0) { $0 + ((try? ctx.store.count(accountID: $1.key, mailbox: $1.value, pendingOnly: true)) ?? 0) }
         let address = folderRows.first { $0.isHeader && !$0.isStatus && $0.accountID == currentAccount }?.name ?? "No mailbox selected"
         // Timer / execution segment (v0.14.6): the last execution's error
         // wins, then the tumbler state, then the countdown to the next fire.
         let agentPart: String
-        if let err = ctx.loop.lastRunError {
+        if ctx.loop.running {
+            agentPart = ctx.loop.isStopped ? "Stopping…" : "Review in progress…"
+        } else if ctx.loop.forcedStop {
+            agentPart = ctx.telegram.isConfigured ? "Timer off · Run to resume Telegram" : "Forced stop · timer off"
+        } else if let err = ctx.loop.lastRunError {
             agentPart = "error during execution: \(err)"
         } else if !ctx.settings.settings.llm.autoRun {
             agentPart = "timer is off"
@@ -1655,12 +1731,8 @@ final class MainViewController: NSViewController {
         } else {
             agentPart = "timer on"
         }
-        var line = activePaths.isEmpty ? "\(address) · \(agentPart)" :
-            "\(address) · \(pending) pending in \(folderLabel(currentAccount, currentFolder)) · queue \(q) · \(agentPart)"
-        // The error clause can carry a raw provider blob; the status bar is
-        // one line, so cap it (v0.14.6).
-        if line.count > 160 { line = String(line.prefix(159)) + "…" }
-        if !ctx.loop.running, let summary = ctx.loop.lastSummary, ctx.loop.lastRunError == nil { line += " · " + summary }
+        let line = activePaths.isEmpty ? "\(agentPart) · \(address)" :
+            "\(agentPart) · \(pending) pending in \(folderLabel(currentAccount, currentFolder)) · \(address)"
         statusField.toolTip = ctx.loop.lastRunError ?? line
         statusField.stringValue = line
         updateLearningButton()
@@ -1767,11 +1839,11 @@ final class MainViewController: NSViewController {
             // demand instead of showing the marker; the result re-renders
             // this pane (or is picked up the next time it opens).
             sourceTextView.string = "(fetching source…)"
-            Task { [weak self] in
-                guard let self else { return }
+            ctx.jobs.run { [weak self] in
+                guard let self, !Task.isCancelled else { return }
                 let fetched = await ctx.sync.ensureRawSource(accountID: m.accountID, uid: m.uid, mailbox: m.mailbox)
                 await MainActor.run { [weak self] in
-                    guard let self, self.sourceVisible,
+                    guard let self, !Task.isCancelled, self.sourceVisible,
                           let cur = self.sourceMessage,
                           cur.shortID == m.shortID && self.readingID == m.shortID else { return }
                     self.sourceTextView.string = fetched.isEmpty
@@ -2035,7 +2107,10 @@ final class MainViewController: NSViewController {
     }
 
     private func updateLearningButton() {
+        defer { layoutStatusBar() }
         let currentAccount = selectedAccountID
+        learningButton.toolTip = currentAccount.isEmpty ? "Select mail from one account to review its lessons." :
+            "Review learning for " + (accountLabels[currentAccount] ?? currentAccount)
         learningButton.isEnabled = !currentAccount.isEmpty
         let batches = starBatches.values.filter { (unified || $0.account == currentAccount) && $0.completed < $0.ids.count }
         if !batches.isEmpty {
@@ -2044,11 +2119,30 @@ final class MainViewController: NSViewController {
             learningButton.title = "Learning stars · \(done) of \(total)"
             return
         }
-        guard !currentAccount.isEmpty else { learningButton.title = "Review learning"; return }
+        guard !currentAccount.isEmpty else { learningButton.title = "Learning · Select a mailbox"; return }
         do {
             let pending = try ctx.store.db.int("SELECT count(*) FROM messages WHERE account_id=?1 AND agent_done=0 AND agent_done_by='learn' AND lower(flags) NOT LIKE '%deleted%'") { $0.bindText(currentAccount, 1) }
-            let saved = try ctx.store.db.int("SELECT count(*) FROM notes WHERE account_id=?1 AND kind IN ('lesson','attention')") { $0.bindText(currentAccount, 1) }
-            let title = pending > 0 ? "Learning · \(pending) pending" : "Learning · \(saved) saved"
+            let counts = try ctx.store.db.stmt("""
+                SELECT count(*) FILTER (WHERE kind='lesson'),
+                       count(*) FILTER (WHERE kind='attention'),
+                       count(*) FILTER (WHERE kind='lesson' AND text LIKE 'spam:%'),
+                       count(*) FILTER (WHERE kind='lesson' AND text LIKE 'legitimate:%')
+                FROM notes WHERE account_id=?1 AND kind IN ('lesson','attention')
+                """)
+            counts.bindText(currentAccount, 1)
+            guard counts.step() else { learningButton.title = "Review learning"; return }
+            let spam = counts.int64(0), stars = counts.int64(1)
+            let flagged = counts.int64(2), legitimate = counts.int64(3)
+            let other = spam - flagged - legitimate
+            let breakdown = "\(flagged) spam · \(legitimate) legitimate" + (other > 0 ? " · \(other) other" : "")
+            learningButton.toolTip = """
+                \(accountLabels[currentAccount] ?? currentAccount) · \(spam + stars) saved lessons
+                Spam filter · \(breakdown)
+                Stars · \(stars) attention preferences
+                Click to review learning for this account.
+                """
+            let title = pending > 0 ? "Learning · Spam filter · \(pending) pending" :
+                "Learning · \(spam) spam filter lesson\(spam == 1 ? "" : "s") · \(stars) star lesson\(stars == 1 ? "" : "s")"
             if pending == 0, let lesson = recentLesson, lesson.account == currentAccount, lesson.expires > Date() {
                 learningButton.title = lesson.title
             } else if learningButton.title != title { learningButton.title = title }
@@ -2144,7 +2238,7 @@ final class MainViewController: NSViewController {
         button.isEnabled = false
         let title = button.toolTip
         button.toolTip = "Checking…"
-        Task {
+        ctx.jobs.run { [self] in
             defer {
                 clearingFolder = false
                 button.toolTip = title
@@ -2194,7 +2288,7 @@ final class MainViewController: NSViewController {
     @objc private func clearClickedFolder(_ sender: NSMenuItem) {
         guard !clearingFolder, let (account, folder) = sender.representedObject as? (AccountSettings, String) else { return }
         clearingFolder = true
-        Task {
+        ctx.jobs.run { [self] in
             defer { clearingFolder = false }
             do {
                 let deleted = try await ctx.sync.clearFolder(account: account, folder: folder) { @MainActor [weak self] count in
@@ -2237,7 +2331,7 @@ final class MainViewController: NSViewController {
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Empty Trash")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
-        Task {
+        ctx.jobs.run { [self] in
             do { _ = try await ctx.sync.expungeTrash(accountID: acc, expectedFolder: trash) }
             catch { showMailError("Couldn’t empty \(trash)", detail: "\(error)") }
             reloadMessages(preserveSelection: true)
@@ -2479,9 +2573,10 @@ final class MainViewController: NSViewController {
         }
         let task = Task {
             defer {
+                moveTasks[id] = nil
+                updateAgentButton()
                 if learn {
                     starBatches[id] = nil
-                    moveTasks[id] = nil
                     refreshWorkingRows()
                     updateLearningButton()
                     updateAgentButton()
@@ -2519,10 +2614,8 @@ final class MainViewController: NSViewController {
                 try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
             }
         }
-        if learn {
-            moveTasks[id] = task
-            updateAgentButton()
-        }
+        moveTasks[id] = task
+        updateAgentButton()
     }
 
     /// Mark done / not done for the current selection — one row or many,
@@ -2611,7 +2704,7 @@ final class MainViewController: NSViewController {
         ctx.loop.runNow()
     }
     @objc private func receiveNowAction() {
-        Task { await ctx.loop.receiveNow() }
+        ctx.jobs.run { [self] in _ = await ctx.loop.receiveNow() }
     }
 
     /// The button, Agent Chat and Telegram all drive this same toolbar.
@@ -2643,25 +2736,33 @@ final class MainViewController: NSViewController {
         }
     }
 
-    /// Red button — forced stop, whatever the loop is doing.
+    /// Menu and keyboard commands retain their confirmation.
     @objc func stopAction() {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Stop all activity?"
-        alert.informativeText = "Interrupt mail transfers, sorting, learning and reports and disable the timer. Unfinished work stays pending."
+        alert.informativeText = "Interrupt mail, sorting, learning, reports and chat. The timer turns off. Run or enable the timer to resume Telegram commands."
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Stop Everything")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
+        forceStop()
+    }
+
+    private func forceStop() {
+        guardedStop?.disarm()
+        finishMoves = true
         readingTask?.cancel()
+        webView.stopLoading()
         for task in moveTasks.values { task.cancel() }
         ctx.loop.requestStop(immediate: true)
         syncTimerUI(false)
+        updateStatus()
     }
     /// Gray button — graceful stop: finishes the current task first.
     @objc func finishStopAction() { finishMoves = true; ctx.loop.requestStop(immediate: false); syncTimerUI(false) }
     @objc private func timerSwitchAction(_ on: Bool) {
         ctx.loop.setAutoRun(on)
-        syncTimerUI(on)
+        syncTimerUI(ctx.settings.settings.llm.autoRun)
     }
 
     /// The toolbar item carries the whole state as a drawn glyph (switch +
@@ -3303,6 +3404,13 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        if tableView === folderTable, !unified, folderRows.indices.contains(row) {
+            let item = folderRows[row]
+            guard item.isHeader, !item.isStatus, let color = mailboxTints[item.accountID] else { return nil }
+            let header = NSTableRowView()
+            header.backgroundColor = color
+            return header
+        }
         guard tableView === messageTable else { return nil }
         let id = NSUserInterfaceItemIdentifier("messageRow")
         let view = tableView.makeView(withIdentifier: id, owner: self) as? MessageRowView ?? MessageRowView()
@@ -3395,7 +3503,7 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
                     cell.textField?.stringValue = r.name
                 } else if r.isHeader {
                     cell.textField?.font = .systemFont(ofSize: 12, weight: .semibold)
-                    cell.textField?.textColor = .secondaryLabelColor
+                    cell.textField?.textColor = unified ? .secondaryLabelColor : .labelColor
                     cell.textField?.stringValue = r.name
                 } else {
                     let title = folderLabel(r.accountID, r.name)
@@ -3524,6 +3632,7 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
         default:
             let id = NSUserInterfaceItemIdentifier("textCell-\(key)")
             let cell = tableView.makeView(withIdentifier: id, owner: self) as? NSTableCellView ?? textCell(id)
+            (cell as? ClipLineCellView)?.mailboxTint = unified && key == "mailbox" ? mailboxTints[m.accountID] : nil
             cell.textField?.stringValue = messageText(m, column: key)
             cell.textField?.textColor = key == "date" ? .secondaryLabelColor : .labelColor
             cell.textField?.font = .systemFont(ofSize: key == "date" ? 11 : 13, weight: key == "from" || (!m.agentDone && key == "subject") ? .medium : .regular)
@@ -3618,6 +3727,7 @@ extension MainViewController: NSTableViewDataSource, NSTableViewDelegate {
             return
         }
         guard tv === messageTable else { return }
+        if unified { updateLearningButton() }
         rememberPosition()
         let row = tv.selectedRow
         self.ctx.log.append(category: "ui", message: "didSelectRow row=\(row) count=\(messages.count)")
@@ -3766,7 +3876,15 @@ extension MainViewController: NSToolbarDelegate {
             if runBusy { runSpinner?.spinning = true }
             return item
         case TI.stop:
-            return make(id, symbol: "stop.fill", label: "Stop now (forced)", key: ".", mods: .command, action: #selector(stopAction), tint: .systemRed)
+            let item = NSToolbarItem(itemIdentifier: id)
+            let button = GuardedStopButton()
+            button.onStop = { [weak self] in self?.forceStop() }
+            item.label = "Emergency stop"
+            item.paletteLabel = item.label
+            item.isBordered = false
+            item.view = button
+            if flag { guardedStop = button }
+            return item
         case TI.finishStop:
             return make(id, symbol: "stop.fill", label: "Finish & stop (graceful)",
                         key: ".", mods: [.command, .option], action: #selector(finishStopAction), tint: .systemGray)

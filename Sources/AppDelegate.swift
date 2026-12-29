@@ -60,9 +60,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         buildStatusItem(ctx: ctx)
         buildMainMenu()
         ctx.loop.start()
-        if !MailStoreSupportDirectory.isTest {
-            Task { await ctx.telegram.listen(in: ctx) }
-        }
         if ProcessInfo.processInfo.environment["MEA_TEST_ROOT"] != nil,
            ProcessInfo.processInfo.environment["MEA_CLOSE_WINDOW"] == "1" {
             window.close()
@@ -294,9 +291,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUs
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Empty Trash")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
-        Task { @MainActor in
+        ctx.jobs.run {
             var failures: [String] = []
             for (id, name, trash) in targets {
+                if Task.isCancelled { return }
                 do { _ = try await ctx.sync.expungeTrash(accountID: id, expectedFolder: trash) }
                 catch { failures.append("\(name) · \(error)") }
             }

@@ -15,6 +15,8 @@ These instructions work with any agent that can run local commands on the user's
 
 ## Send only requested changes
 
+For a custom mailbox color, include `mailboxColor` in the account entry as a six-digit hex value such as `#739780`. Omit it to preserve the existing color or assign a muted shade to a new account.
+
 Build a JSON object in memory. Both commands below read it from standard input. Omitted fields keep their values. Entries in accounts and llm.profiles update by id or append if new. Supply a unique stable id for each new entry. Other arrays replace the entire list. Do not send empty lists to remove accounts or models.
 
 This example shows a supervised first setup. Replace the illustrative values and insert the secret from a private source in memory before applying. For subsequent changes omit unrelated sections.

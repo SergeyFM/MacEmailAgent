@@ -9,6 +9,7 @@ import Foundation
 
 struct AccountSettings: Codable, Equatable {
     var id: String            // stable key used everywhere else (store, tasks)
+    var mailboxColor = ""
     var host: String
     var port: Int = 993
     var useTLS: Bool = true
@@ -31,6 +32,17 @@ struct AccountSettings: Codable, Equatable {
 }
 
 extension AccountSettings {
+    // Stable pseudo-random starting point for profiles created before colors.
+    static func suggestedColor(for id: String, excluding used: Set<String>) -> String {
+        let palette = ["#6689AA", "#739780", "#BA896E", "#9081AF", "#B47588", "#54999B", "#AB965A", "#818DA0"]
+        let start = id.utf8.reduce(0) { ($0 &* 31 &+ Int($1)) % 65521 } % palette.count
+        for offset in palette.indices {
+            let color = palette[(start + offset) % palette.count]
+            if !used.contains(color) { return color }
+        }
+        return palette[start]
+    }
+
     // Lenient decoding: files written by older app versions lack fields
     // added later (spamFolderName and friends) — fall back to the defaults
     // above instead of dropping every account (v0.13.4). In an extension so
@@ -38,6 +50,7 @@ extension AccountSettings {
     init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
+        mailboxColor = try c.decodeIfPresent(String.self, forKey: .mailboxColor) ?? ""
         host = try c.decode(String.self, forKey: .host)
         port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 993
         useTLS = try c.decodeIfPresent(Bool.self, forKey: .useTLS) ?? true
@@ -221,7 +234,7 @@ struct NotificationSettings: Codable, Equatable {
     }
     var telegramBaseURL: String = "https://api.telegram.org"
     var dailyReportEnabled: Bool = true
-    var dailyReportHour: Int = 9        // local time, 0...23
+    var dailyReportHour: Int = 8        // local time, 0...23
     var dailyReportMinute: Int = 0      // 0...59
     var reportPeriod: String = "daily"  // daily | weekly (digest variants)
     var weeklyDay: Int = 2              // 1=Sun...7=Sat (Calendar weekday); weekly only
@@ -355,6 +368,9 @@ struct AppSettings: Codable, Equatable {
         var issues: [String] = []
         if schemaVersion != 1 { issues.append("Unsupported settings schemaVersion \(schemaVersion) (expected 1).") }
         for acc in accounts {
+            if !acc.mailboxColor.isEmpty && acc.mailboxColor.range(of: #"^#[0-9A-Fa-f]{6}\z"#, options: .regularExpression) == nil {
+                issues.append("Choose a mailbox color in #RRGGBB format.")
+            }
             if acc.id.trimmingCharacters(in: .whitespaces).isEmpty { issues.append("Account: id must not be empty.") }
             if acc.id.contains("|") { issues.append("Account IDs cannot contain |.") }
             let folderNames = ["INBOX", acc.spamFolderName, acc.trashFolderName, acc.sentFolderName]
@@ -431,6 +447,12 @@ extension AppSettings {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
         accounts = try c.decodeIfPresent([AccountSettings].self, forKey: .accounts) ?? []
+        var used = Set(accounts.map { $0.mailboxColor.uppercased() })
+        for i in accounts.indices where accounts[i].mailboxColor.isEmpty {
+            let color = AccountSettings.suggestedColor(for: accounts[i].id, excluding: used)
+            accounts[i].mailboxColor = color
+            used.insert(color)
+        }
         llm = try c.decodeIfPresent(LLMSettings.self, forKey: .llm) ?? LLMSettings()
         classification = try c.decodeIfPresent(ClassificationSettings.self, forKey: .classification) ?? ClassificationSettings()
         prompts = try c.decodeIfPresent(PromptSettings.self, forKey: .prompts) ?? PromptSettings()

@@ -73,6 +73,8 @@ def main() -> int:
     src = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "README.md")
     dst = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else "README.html")
     text = src.read_text(encoding="utf-8")
+    # The offline copy travels with the app, so take readers to installation.
+    text = text.replace("[**Download for Apple silicon**](https://github.com/SergeyFM/MacEmailAgent/releases/latest) · ", "")
     body = markdown.markdown(
         text,
         extensions=["tables", "fenced_code", "sane_lists", "attr_list", "toc"],

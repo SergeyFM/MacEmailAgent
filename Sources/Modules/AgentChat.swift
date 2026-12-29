@@ -71,20 +71,24 @@ actor AgentChat {
     private var tail: Task<Void, Never>?
 
     func submit(_ text: String, in ctx: AppContext, remote: NotificationSettings? = nil) async -> String {
+        guard !Task.isCancelled else { return "" }
         // Pin delivery to the destination selected at submission time.
         let config = remote ?? ctx.settings.settings.notifications
         let previous = tail
         let job = Task {
             await previous?.value
+            guard !Task.isCancelled else { return "" }
             if let remote, remote != ctx.settings.settings.notifications { return "" }
             do {
                 try ctx.store.addChatMessage(role: "user", content: text)
                 let reply: String
                 do { reply = try await respond(text, in: ctx, includeHistory: remote == nil || config.mirrorsChat) }
                 catch {
+                    guard !Task.isCancelled else { return "" }
                     reply = "Couldn’t complete the request. Check the Mac’s activity log and current mail state before retrying."
                     ctx.log.append(category: "errors", level: .warn, message: "Chat request failed: \(error)")
                 }
+                guard !Task.isCancelled else { return "" }
                 try ctx.store.addChatMessage(role: "assistant", content: reply)
                 if remote != nil || config.mirrorsChat {
                     let outbound = remote == nil ? "You (Mac)\n\(text)\n\nAgent\n\(reply)" : reply
@@ -94,7 +98,9 @@ actor AgentChat {
             } catch { return "Couldn’t save the conversation. Check the app on your Mac." }
         }
         tail = Task { _ = await job.value }
-        return await job.value
+        let id = ctx.jobs.register(job)
+        defer { ctx.jobs.finish(id) }
+        return await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
     }
 
     static let help = """
@@ -202,15 +208,22 @@ actor AgentChat {
         guard let m = try ctx.store.message(shortHex: item.shortHex), m.accountID == item.accountID,
               m.mailbox == item.mailbox, !m.isDeleted else { return "#\(item.shortHex) · Message moved or unavailable" }
         let header = m.chatListing(ctx.guardrails)
+        var display = header
+        if detailed {
+            let seen = m.flags.contains { $0.caseInsensitiveCompare("\\Seen") == .orderedSame }
+            let folder = m.mailbox == ctx.sync.spamMailbox(accountID: m.accountID) && m.mailbox != "Spam"
+                ? "Spam (\(m.mailbox))" : m.mailbox
+            display += "\n\(m.accountID) · \(folder) · \(seen ? "Read" : "Unread") · \(m.agentDone ? "Done" : "Pending") · \(m.isFlagged ? "Starred" : "Unstarred")"
+        }
         let source = m.bodyText.isEmpty ? (m.bodyHTML.isEmpty ? m.snippet : m.bodyHTML) : m.bodyText
         let plain = String(source.prefix(64000))
             .replacingOccurrences(of: #"(?is)<(style|script|head)\b[^>]*>.*?</\1>|<[^>]+>"#, with: " ", options: .regularExpression)
             .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        guard !plain.isEmpty || !m.subject.isEmpty else { return header + "\nBody unavailable" }
+        guard !plain.isEmpty || !m.subject.isEmpty else { return display + "\nBody unavailable" }
         let body = ctx.guardrails.apply(String(plain.prefix(detailed ? 12000 : 2400))).text
         let prompt = Self.briefingInstructions(ctx.settings.settings.prompts, detailed: detailed)
         let key = [ctx.settings.settings.llm.model, prompt, header, body].joined(separator: "\u{0}") as NSString
-        if let cached = summaries.object(forKey: key) { return header + "\n" + (cached as String) }
+        if let cached = summaries.object(forKey: key) { return display + "\n" + (cached as String) }
         let response = try? await ctx.llm.complete(messages: [
             LLMMessage(role: "system", content: prompt),
             LLMMessage(role: "user", content: header + "\nExcerpt: " + body)
@@ -220,7 +233,7 @@ actor AgentChat {
             summaries.setObject(answer as NSString, forKey: key, cost: key.length * 2 + answer.utf16.count * 2)
         }
         let fallback = body.isEmpty ? "Body unavailable" : "Excerpt · " + String(body.prefix(350))
-        return header + "\n" + (answer.isEmpty ? fallback : answer)
+        return display + "\n" + (answer.isEmpty ? fallback : answer)
     }
 
     private func briefing(_ ctx: AppContext, accounts: [AccountSettings]) async throws -> String {
@@ -280,7 +293,8 @@ actor AgentChat {
             }
             var lines = [String]()
             for m in batch {
-                let label = "#\(m.shortHex) · \(m.localMailDate) · \(m.accountID)"
+                try Task.checkCancellation()
+                let label = "\(m.chatListing(ctx.guardrails)) · \(m.accountID)"
                 if m.mailbox != "INBOX" { lines.append(label + " · Already in Spam"); continue }
                 do {
                     try await ctx.moveByUser(m, to: ctx.sync.spamMailbox(accountID: m.accountID), learn: true)
@@ -316,6 +330,7 @@ actor AgentChat {
             return "\(result.summary) · \(time) on Mac\n" + (try latest())
         case "/run", "/process", "run now", "run agent", "run the agent", "run the agent now", "run agent now", "start processing", "run agent processing", "check email and run the agent", "check email and run agent", "process pending mail", "process email", "process mail", "process emails", "process my email", "check and process mail", "check and process emails":
             if ctx.loop.isRunning && ctx.loop.isStopped { return "Stopping. Try /run again shortly." }
+            try Task.checkCancellation()
             ctx.loop.runNow(reason: "Agent chat")
             return "Requested sync and processing for all mailboxes. Use /status to check progress."
         case "/attention", "/important", "show important mail", "show important emails":
@@ -327,7 +342,7 @@ actor AgentChat {
             guard let m = try ctx.store.message(shortHex: hex), accounts.contains(where: { $0.id == m.accountID }) else {
                 return "Unknown message #\(hex.uppercased()). Use /new for current IDs."
             }
-            let id = "#\(m.shortHex) · \(m.localMailDate) · \(m.accountID)"
+            let id = "\(m.chatListing(ctx.guardrails)) · \(m.accountID)"
             switch action {
             case "spam", "not spam", "unspam", "inbox":
                 let junk = ctx.sync.spamMailbox(accountID: m.accountID)

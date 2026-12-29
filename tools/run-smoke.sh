@@ -30,6 +30,7 @@ python3 tools/mock_imap.py & IMAP_PID=$!
 if [ "${1:-}" = "--upstream" ]; then
   python3 tools/mock_llm.py --upstream "${2:-http://127.0.0.1:1235/v1}" &
 else
+  export SMOKE_STOP_PROBE="$RUN/stop-probe"
   python3 tools/mock_llm.py &
 fi
 LLM_PID=$!

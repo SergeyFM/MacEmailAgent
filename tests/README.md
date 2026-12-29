@@ -58,7 +58,7 @@ Use synthetic mail for actions that change a mailbox. Check notification deliver
 
 ## Address columns and distribution
 
-The settings flow checks the saved column order, quoted recipient names, multiple addresses, both switches and persistence. Smoke checks standard IMAP envelopes, summary generation, move learning boundaries and scoped permanent deletion in the mock mailbox. To reproduce the four documentation screenshots run `bash tests/guide.sh` with Screen Recording access. This opens a temporary demo containing only synthetic messages.
+The settings flow checks the saved column order, quoted recipient names, multiple addresses, both switches and persistence. Smoke checks standard IMAP envelopes, summary generation, move learning boundaries and scoped permanent deletion in the mock mailbox. To reproduce the five documentation screenshots run `bash tests/guide.sh` with Screen Recording access. This opens a temporary demo containing only synthetic messages. It captures the separate and unified mailboxes, model settings, agents and scheduled reports. The annotated overview and sorting illustration are maintained separately.
 
 Run `python3 tools/release.py` after rebuilding and regenerating the HTML. The packaging check verifies the extracted signature, ZIP layout, executable permissions and embedded guide images. The repository excludes captured personal screens, caches and test results.
 

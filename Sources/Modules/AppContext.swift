@@ -15,6 +15,7 @@ struct AppContext {
     let learning: LearningStore
     let notifier: Notifier
     let chat = AgentChat()
+    let jobs = InterruptibleJobs()
     let telegram: Telegram
     let reports: DailyReport
     let loop: AgentLoop
@@ -73,5 +74,31 @@ struct AppContext {
         }
         log.append(category: "app", message: "context built at \(root.path)")
         return ctx
+    }
+}
+
+/// Jobs outside the serial agent pass, including queued chat commands.
+final class InterruptibleJobs {
+    private let lock = NSLock()
+    private var cancellations = [UUID: () -> Void]()
+    var count: Int { lock.withLock { cancellations.count } }
+
+    func register<T>(_ task: Task<T, Never>) -> UUID {
+        let id = UUID()
+        lock.withLock { cancellations[id] = { task.cancel() } }
+        return id
+    }
+
+    func finish(_ id: UUID) { lock.withLock { cancellations[id] = nil } }
+
+    func run(_ body: @escaping @MainActor () async -> Void) {
+        let task = Task { @MainActor in await body() }
+        let id = register(task)
+        Task { await task.value; finish(id) }
+    }
+
+    func cancelAll() {
+        let jobs = lock.withLock { Array(cancellations.values) }
+        for cancel in jobs { cancel() }
     }
 }

@@ -57,7 +57,8 @@ actor SyncEngine {
     /// is whatever protocol the account asks for. POP3 uid stability comes
     /// from the UIDL ↔ Int map persisted in meta.
     func client(for acc: AccountSettings) async throws -> any MailboxProvider {
-        if let c = clients[acc.id], await c.isConnected { return c }
+        try Task.checkCancellation()
+        if let c = clients[acc.id], await c.isConnected { try Task.checkCancellation(); return c }
         let c: any MailboxProvider
         if acc.provider == "pop3" {
             let prefix = "pop3.\(acc.id).uidl."
@@ -736,6 +737,7 @@ actor SyncEngine {
         guard try store.message(accountID: accountID, uid: copiedUID, mailbox: target) == nil else {
             throw AgentLoop.AgentError.simple("Destination UID already cached. Source retained.")
         }
+        try Task.checkCancellation()
         try await c.store(uids: [uid], add: ["\\Deleted"], remove: [], silent: true)
         let srcMailbox = m.mailbox
         m.mailbox = target

@@ -43,6 +43,7 @@ final class Telegram {
     @discardableResult
     func send(_ text: String, replyingTo: NotificationSettings? = nil) async -> Bool {
         let n = settings.settings.notifications
+        guard !Task.isCancelled else { return false }
         let ids = Self.shortcutRanges(text)
         let text = Self.shortcuts(text)
         guard replyingTo == nil || replyingTo == n, !text.isEmpty else { return false }
@@ -118,6 +119,7 @@ extension Telegram {
                 backoff = 1
                 try? await Task.sleep(nanoseconds: 250_000_000)
             } catch {
+                if Task.isCancelled { return }
                 if backoff == 1 { log.append(category: "errors", level: .warn, message: "Telegram chat unavailable. Retrying. Check bot credentials and other polling clients.") }
                 online = false
                 try? await Task.sleep(nanoseconds: UInt64(backoff) * 1_000_000_000)

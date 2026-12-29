@@ -27,6 +27,17 @@ enum Smoke {
             checks.append((name, ok, detail))
             print("\(ok ? "✓" : "✗") \(name)\(detail.isEmpty ? "" : " — \(detail)")")
         }
+        let legacy = Data(#"{"accounts":[{"id":"a","host":"test"},{"id":"i","host":"test"}]}"#.utf8)
+        if var profile = try? JSONDecoder().decode(AppSettings.self, from: legacy) {
+            let colors = profile.accounts.map { $0.mailboxColor }
+            check("legacy mailboxes get distinct stable colors", Set(colors).count == 2 &&
+                  (try? JSONDecoder().decode(AppSettings.self, from: legacy).accounts.map { $0.mailboxColor }) == colors)
+            profile.accounts[0].mailboxColor = "#123456"
+            let saved = try? JSONEncoder().encode(profile)
+            check("mailbox color persists", saved.flatMap { try? JSONDecoder().decode(AppSettings.self, from: $0) }?.accounts == profile.accounts)
+            profile.accounts[0].mailboxColor = "#ZZZZZZ"
+            check("invalid mailbox color rejected", profile.validationIssues().contains { $0.contains("mailbox color") })
+        } else { check("legacy color profile decodes", false) }
         let env = ProcessInfo.processInfo.environment
         let imapPort = env["SMOKE_IMAP_PORT"] ?? "19930"
         let llmPort = env["SMOKE_LLM_PORT"] ?? "19931"
@@ -121,6 +132,7 @@ enum Smoke {
         // 1. First pass: initial sync. First launch stays untouched — everything
         //    is stored system-done (spec UC1), so nothing is classified yet.
         await ctx.loop.runPass()
+        check("quiet check has a time and no reviews", ctx.loop.lastSummary?.hasPrefix("Checked at ") == true && ctx.loop.lastActivity?.reviews.isEmpty == true)
         let inboxCount = (try? ctx.store.count(accountID: acc, mailbox: "INBOX")) ?? -1
         check("initial sync fetched INBOX messages", inboxCount == 3, "INBOX=\(inboxCount)")
         let pending = (try? ctx.store.pendingMessages(accountID: acc, limit: 100)) ?? []
@@ -160,6 +172,19 @@ enum Smoke {
               "mailbox=\(promo?.mailbox ?? "?")")
         let invoice = try ctx.store.message(accountID: acc, uid: 2)
         check("invoice flagged important", invoice?.isFlagged == true)
+        let activity = ctx.loop.lastActivity
+        check("review totals distinguish actions from existing stars and spam",
+              activity?.reviews.count == 4 && activity?.moved == 1 && activity?.starred == 1 && activity?.pending == 0,
+              activity?.summary ?? "")
+        check("review preserves reason and stable ID across a Spam move",
+              activity?.reviews.contains { $0.id == promo?.shortHex && $0.subject == promo?.subject &&
+                  $0.decision == .spam && !$0.reason.isEmpty } == true)
+        var stopped = RunActivity()
+        stopped.stopped = true
+        stopped.pending = 1
+        for review in activity?.reviews.prefix(3) ?? [] { stopped.record(review) }
+        check("stopped activity explains partial work", stopped.summary.hasPrefix("Stopped at ") &&
+              stopped.summary.contains("3 reviewed") && stopped.summary.contains("1 pending"))
         let lunch = try ctx.store.message(accountID: acc, uid: 3)
         check("pre-flagged message kept its flag", lunch?.isFlagged == true)
 
@@ -263,8 +288,22 @@ enum Smoke {
         try ctx.settings.update { $0.llm = savedLLM }
         await ctx.loop.runPass()
         check("restored model retries pending mail", try ctx.store.message(accountID: acc, uid: 3, mailbox: "INBOX")?.agentDone == true)
-        for _ in 0..<2 { await ctx.notifier.connectionLost(accountID: "fake-outage", host: "private-server.test", error: "sensitive-info") }
+        let outageStart = Date()
+        func failSync(_ seconds: TimeInterval) async {
+            await ctx.notifier.connectionLost(accountID: "fake-outage", host: "private-server.test",
+                                              error: "sensitive-info", now: outageStart.addingTimeInterval(seconds))
+        }
+        await failSync(0)
+        await failSync(119)
+        await ctx.notifier.connectionRestored(accountID: "fake-outage")
+        await failSync(150)
+        await failSync(269)
+        check("brief interruption and recovery stay silent", try !ctx.store.chatHistory().contains { $0.content.contains("fake-outage") })
+        await failSync(270)
+        await failSync(271)
         for _ in 0..<2 { await ctx.notifier.connectionRestored(accountID: "fake-outage") }
+        let notices = try ctx.store.chatHistory().map { $0.content }.filter { $0.contains("fake-outage") }
+        check("Agent chat mirrors one outage and recovery", notices == ["Mail connection lost · fake-outage", "Mail connection restored · fake-outage"])
         let alerts = try String(contentsOfFile: tgLogPath, encoding: .utf8)
         check("Telegram model failure and recovery", alerts.contains("Local model failed") && alerts.contains("Local model restored"))
         check("Telegram connection alerts deduplicate", alerts.components(separatedBy: "Mail connection lost").count == 2 && alerts.components(separatedBy: "Mail connection restored").count == 2)
@@ -428,7 +467,23 @@ enum Smoke {
         check("preserve unrelated message identity", !reply.repairShiftedHeaders())
         // 9. Stop semantics.
         ctx.loop.setAutoRun(true)
-        ctx.loop.requestStop(immediate: true)
+        if let probe = ProcessInfo.processInfo.environment["SMOKE_STOP_PROBE"] {
+            let active = Task { await ctx.chat.submit("interrupt this slow test request", in: ctx) }
+            for _ in 0..<200 where !FileManager.default.fileExists(atPath: probe) {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            check("mock model received slow request", FileManager.default.fileExists(atPath: probe))
+            let queued = Task { await ctx.chat.submit("/run", in: ctx) }
+            for _ in 0..<100 where ctx.jobs.count < 2 { try await Task.sleep(nanoseconds: 5_000_000) }
+            check("second chat command queued", ctx.jobs.count >= 2)
+            let start = ProcessInfo.processInfo.systemUptime
+            ctx.loop.requestStop(immediate: true)
+            let first = await active.value, second = await queued.value
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            check("forced stop interrupts active HTTP and queued run", first.isEmpty && second.isEmpty && elapsed < 1 && ctx.loop.forcedStop && !ctx.loop.running, "\(elapsed)s")
+        } else {
+            ctx.loop.requestStop(immediate: true)
+        }
         check("stop persists timer off", !ctx.settings.settings.llm.autoRun && ctx.loop.nextRunDate == nil)
         check("stop sets stopped state", ctx.loop.isStopped)
         ctx.loop.runNow()
@@ -546,6 +601,13 @@ enum Smoke {
 
         // 17. Digest variants: weekly period honours the configured weekday.
         var sW = ctx.settings.settings
+        let eight = Calendar.current.date(from: DateComponents(year: 2020, month: 5, day: 4, hour: 8))!
+        let beforeEight = eight.addingTimeInterval(-60)
+        sW.notifications.dailyReportHour = 8
+        try ctx.settings.replace(sW)
+        check("daily report waits for 08:00 local", !ctx.reports.isDue(at: beforeEight) && ctx.reports.isDue(at: eight))
+        check("report time shortens a longer timer interval", ctx.reports.nextCheck(after: beforeEight, interval: 600) == eight)
+        sW.notifications.dailyReportHour = 0
         sW.notifications.reportPeriod = "weekly"
         let todayWeekday = Calendar.current.component(.weekday, from: Date())
         sW.notifications.weeklyDay = todayWeekday
@@ -869,6 +931,11 @@ enum Smoke {
         probeMsg.to = "me@home.example <Me>"
         let toDoc = ReadingPane.html(for: probeMsg, mode: .htmlMedia)
         check("reading pane shows the To line", toDoc.contains("To: me@home.example"))
+        var resetMessage = probeMsg
+        resetMessage.bodyHTML = "<style>body {padding:0!important} .hdr {margin-left:-20px}</style>Mail"
+        check("reader keeps header inset against sender CSS resets", ReadingViewMode.allCases.allSatisfy {
+            ReadingPane.html(for: resetMessage, mode: $0).contains("padding:18px 22px!important")
+        })
         // v0.20.0: nested multipart (mixed > related > alternative) must
         // reach the leaf parts — the live 18 Dec mail stored the whole
         // related section as body text when this path was untested.
@@ -1026,11 +1093,25 @@ enum Smoke {
             }
             let dated = try ctx.store.mailOnDay(accountID: "dayProbe", mailbox: "INBOX", day: day, limit: 5)
             check("local day includes midnight and excludes adjacent dates", dated.map { $0.uid } == [3, 2])
+            let stampToday = ISO8601DateFormatter().string(from: day.start)
+            for uid in 1...55 {
+                try ctx.store.upsertMessage(MailMessage(accountID: "dayProbe2", uid: uid, mailbox: "INBOX", date: stampToday))
+            }
+            try ctx.store.upsertMessage(MailMessage(accountID: "dayProbe", uid: 5, mailbox: "Junk", date: stampToday))
+            try ctx.store.upsertMessage(MailMessage(accountID: "dayProbe", uid: 6, mailbox: "Trash", date: stampToday))
+            try ctx.store.upsertMessage(MailMessage(accountID: "dayProbe", uid: 7, mailbox: "INBOX", date: stampToday, flags: ["\\Deleted"]))
+            let boxes = ["dayProbe": "Junk", "dayProbe2": "Spam"]
+            let totals = try ctx.store.dailyCounts(day: day, spamFolders: boxes)
+            check("today counts all visible Inbox and Spam mail within local day", totals["dayProbe"]?.summary == "Today · 3 emails · 2 Inbox · 1 Spam" && totals["dayProbe2"]?.inbox == 55)
+            try ctx.store.setMailbox(accountID: "dayProbe", uid: 2, from: "INBOX", mailbox: "Junk")
+            let movedCounts = try ctx.store.dailyCounts(day: day, spamFolders: boxes)
+            check("today total survives a Spam move", movedCounts["dayProbe"]?.summary == "Today · 3 emails · 1 Inbox · 2 Spam")
             let latest = await ctx.chat.submit("/brief", in: ctx)
             check("briefing distinguishes cached mail", latest.contains("Latest cached Inbox") && latest.contains("Spam") && latest.contains("#"))
             if var test = try ctx.store.messages(accountID: acc, mailbox: "INBOX").first(where: { $0.subject == "Planning" }) {
                 let direct = await ctx.chat.submit("what is \(test.shortHex) about?", in: ctx)
                 check("direct ID summary has local date and content", direct.contains(test.localMailDate) && direct.contains("Friday"))
+                check("ID shows folder and status", direct.contains("INBOX") && direct.contains(test.agentDone ? "Done" : "Pending") && direct.contains(test.isFlagged ? "Starred" : "Unstarred"))
                 let initial = test.agentDone
                 for folder in ["Trash", "Junk", "Trash"] {
                     try await ctx.moveByUser(test, to: folder, learn: true, shouldWake: { false })
@@ -1047,6 +1128,9 @@ enum Smoke {
             let rejected = await ctx.chat.submit("/spam #\(first) FFFFFFFFFFFFFFF", in: ctx)
             check("validate whole spam list before any move", try rejected.contains("No changes") && ctx.store.message(shortHex: first)?.mailbox == "INBOX")
             let reply = await ctx.chat.submit("/spam #\(first), /\(second) \(first)", in: ctx)
+            check("spam confirmations name each message", batch.allSatisfy { reply.contains($0.chatListing(ctx.guardrails)) })
+            let lookup = await ctx.chat.submit("/\(first)", in: ctx)
+            check("slash ID shows actual Spam folder", lookup.contains("Spam (Junk)"), lookup)
             check("bulk spam moves each message once", try reply.components(separatedBy: "Moved to Spam").count == 3 && batch.allSatisfy {
                 try ctx.store.message(shortHex: $0.shortHex)?.mailbox == "Junk"
             }, reply)

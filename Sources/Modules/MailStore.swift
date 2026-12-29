@@ -390,6 +390,7 @@ final class MailStore {
           INSERT INTO meta(key,value) VALUES ('shortID.high',OLD.short_id)
           ON CONFLICT(key) DO UPDATE SET value=MAX(CAST(value AS INTEGER),OLD.short_id);
         END;
+        CREATE INDEX IF NOT EXISTS idx_messages_day ON messages(account_id, mailbox, date_epoch);
         CREATE INDEX IF NOT EXISTS idx_notes_message ON notes(account_id,mailbox,uid);
         CREATE INDEX IF NOT EXISTS idx_examples_message ON examples(account_id,mailbox,uid);
         CREATE INDEX IF NOT EXISTS idx_feedback_revision ON examples(account_id,id) WHERE source!='agent';
@@ -728,6 +729,38 @@ final class MailStore {
 
     // SQLite LIKE treats backslash literally. Match one IMAP flag, not two slashes.
     private static let visible = #"(' ' || COALESCE(flags, '') || ' ') NOT LIKE '% \Deleted %'"#
+
+    struct DailyCounts {
+        var inbox = 0
+        var spam = 0
+        var summary: String {
+            let total = inbox + spam
+            return "Today · \(total) email\(total == 1 ? "" : "s") · \(inbox) Inbox · \(spam) Spam"
+        }
+    }
+
+    /// Same local day and visible folders as /today, without its listing limit.
+    func dailyCounts(day: DateInterval, spamFolders: [String: String]) throws -> [String: DailyCounts] {
+        var result = [String: DailyCounts]()
+        for (account, spam) in spamFolders {
+            let rows = try db.stmt("""
+                SELECT mailbox, COUNT(*) FROM messages
+                WHERE account_id=?1 AND mailbox IN ('INBOX', ?2) AND \(Self.visible)
+                  AND date_epoch >= ?3 AND date_epoch < ?4
+                GROUP BY mailbox
+                """)
+            rows.bindText(account, 1).bindText(spam, 2)
+                .bindInt(Int(day.start.timeIntervalSince1970), 3)
+                .bindInt(Int(day.end.timeIntervalSince1970), 4)
+            var counts = DailyCounts()
+            while rows.step() {
+                if rows.text(0) == "INBOX" { counts.inbox = Int(rows.int64(1)) }
+                else { counts.spam = Int(rows.int64(1)) }
+            }
+            result[account] = counts
+        }
+        return result
+    }
 
     func mailOnDay(accountID: String, mailbox: String, day: DateInterval, limit: Int) throws -> [MailMessage] {
         let stmt = try db.stmt(Self.msgCols + """

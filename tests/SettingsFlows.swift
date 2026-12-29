@@ -7,6 +7,18 @@ struct SettingsFlows {
         _ = NSApplication.shared
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
+        if CommandLine.arguments.contains("--stop-control") {
+            NSApp.setActivationPolicy(.regular)
+            DispatchQueue.main.async {
+                Task { @MainActor in
+                    do { try await checkStopControl(in: dir); exit(0) }
+                    catch { print(error); exit(1) }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now()+10) { exit(2) }
+            NSApp.run()
+            exit(3)
+        }
         if CommandLine.arguments.contains("--sync-animation") {
             try await checkSyncAnimation(in: dir)
             return
@@ -163,7 +175,7 @@ struct SettingsFlows {
         let listView = tree(root).compactMap { $0 as? NSTableView }.first { $0.tableColumns.count >= 5 }!
         let forced = main.toolbar(bar, itemForItemIdentifier: .init("stop"), willBeInsertedIntoToolbar: true)!
         let graceful = main.toolbar(bar, itemForItemIdentifier: .init("finishStop"), willBeInsertedIntoToolbar: true)!
-        check(forced.action == #selector(main.stopAction) && graceful.action == #selector(main.finishStopAction),
+        check(forced.view is GuardedStopButton && graceful.action == #selector(main.finishStopAction),
               "stop buttons retain distinct actions")
         let viewport = NSRect(x: 100, y: 300, width: 500, height: 330)
         func offset(_ y: CGFloat) -> CGFloat? {
@@ -244,7 +256,12 @@ struct SettingsFlows {
         }
         try ctx.store.setAgentDone(accountID: "test", uid: 3, done: true, by: "agent", mailbox: "INBOX")
         ctx.loop.onSyncState?(false)
-        check(learning.title.contains("6 saved") && learning.isEnabled, "six saved lessons visible")
+        check(learning.title.contains("6 spam filter lessons") && learning.title.contains("0 star lessons") &&
+              learning.toolTip?.contains("6 saved lessons") == true && learning.isEnabled, "learning split by agent")
+        try ctx.store.addNote(NoteRow(accountID: "test", uid: 3, mailbox: "INBOX", kind: "attention", text: "Stars only"))
+        ctx.loop.onSyncState?(false)
+        check(learning.title.contains("1 star lesson") && learning.toolTip?.contains("7 saved lessons") == true,
+              "star preferences count separately")
         ctx.loop.onLessonSaved?("test", "C9A", false)
         check(learning.title.contains("#C9A as legitimate"), "completed Inbox correction stays visible")
         choose("Pending")
@@ -316,7 +333,6 @@ struct SettingsFlows {
             let item = MailMessage(accountID: "test", uid: uid, mailbox: "INBOX", subject: "Example \(uid)", sender: "alice@example.org")
             try ctx.learning.addExample(kind: uid == 4 ? "not_spam" : "spam", from: item, source: "user-move")
         }
-        try ctx.store.addNote(NoteRow(accountID: "test", uid: 3, mailbox: "INBOX", kind: "attention", text: "Stars only"))
         try ctx.store.addNote(NoteRow(accountID: "test", uid: 3, mailbox: "INBOX", kind: "verdict", text: "#12 spam: Sale\nMatching patterns supplied to the model\nStars only"))
         for agent in inspected {
             let screen = LearningInspector(ctx: ctx, accountID: "test", message: first, agent: agent)
@@ -445,6 +461,114 @@ struct SettingsFlows {
 
 
 
+    }
+
+    @MainActor private static func checkStopControl(in dir: URL) async throws {
+        let ctx = try AppContext.make(directory: dir)
+        let controller = MainViewController(ctx: ctx)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1250, height: 700),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.contentViewController = controller
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        try await Task.sleep(for: .milliseconds(350))
+        let button = window.toolbar!.items.compactMap { $0.view as? GuardedStopButton }.first!
+        precondition(button.window === window && button.isEnabled)
+        let center = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        func click(_ point: NSPoint) {
+            func event(_ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            }
+            NSApp.sendEvent(event(.leftMouseDown))
+            NSApp.sendEvent(event(.leftMouseUp))
+        }
+        ctx.loop.setAutoRun(true)
+        click(center)
+        try await Task.sleep(for: .milliseconds(220))
+        precondition(button.armed && ctx.settings.settings.llm.autoRun, "first click must only arm")
+        click(NSPoint(x: 150, y: 10))
+        try await Task.sleep(for: .milliseconds(50))
+        precondition(!button.armed && ctx.settings.settings.llm.autoRun, "outside click must disarm")
+        click(center)
+        NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!)
+        precondition(!button.armed && ctx.settings.settings.llm.autoRun, "Escape must disarm")
+        let marker = ProcessInfo.processInfo.environment["SMOKE_IMAP_STOP_PROBE"]!
+        try ctx.settings.update {
+            $0.accounts = [AccountSettings(id: "slow", host: "127.0.0.1", port: 29930, useTLS: false,
+                                           username: "slow-stop-test", password: "fixture")]
+        }
+        ctx.loop.runNow()
+        for _ in 0..<150 where !FileManager.default.fileExists(atPath: marker) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(FileManager.default.fileExists(atPath: marker) && ctx.loop.running)
+        click(center)
+        try await Task.sleep(for: .milliseconds(220))
+        let began = ProcessInfo.processInfo.systemUptime
+        click(center)
+        for _ in 0..<100 where ctx.loop.running { try await Task.sleep(for: .milliseconds(10)) }
+        let elapsed = ProcessInfo.processInfo.systemUptime - began
+        precondition(!ctx.loop.running && !ctx.loop.isSyncing && elapsed < 1, "stop must interrupt blocked IMAP")
+        precondition(ctx.loop.lastActivity?.stopped == true && ctx.loop.lastSummary?.hasPrefix("Stopped at ") == true)
+        print("PASS cancelled blocked IMAP in", elapsed, "seconds")
+        precondition(!button.armed && !ctx.settings.settings.llm.autoRun && ctx.loop.forcedStop, "second click must stop")
+        print("PASS real toolbar click, outside cancellation, rearm and immediate stop")
+        try await Task.sleep(for: .milliseconds(1100))
+        let status = controller.view.subviews.compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "runActivity" }!
+        precondition(!status.isHidden && status.title.contains("Today · 0 emails") && status.frame.width > 100)
+        let folder = controller.view.subviews.first { $0.identifier?.rawValue == "folderStatus" }!
+        let lessons = controller.view.subviews.compactMap { $0 as? NSButton }.first { $0.title.hasPrefix("Learning") }!
+        let grey = folder as! NSTextField
+        let original = (grey.stringValue, status.title, lessons.title)
+        func layoutBar(_ width: CGFloat) -> CGFloat {
+            window.setContentSize(NSSize(width: width, height: 700))
+            controller.view.needsLayout = true
+            controller.view.layoutSubtreeIfNeeded()
+            controller.view.layoutSubtreeIfNeeded()
+            let left = grey.alignmentRect(forFrame: grey.frame)
+            let middle = status.alignmentRect(forFrame: status.frame)
+            let right = lessons.alignmentRect(forFrame: lessons.frame)
+            precondition(abs(left.minX - 14) < 1)
+            if !status.isHidden {
+                precondition(middle.minX - left.maxX >= 13 && middle.maxX <= controller.view.bounds.width - 13)
+            }
+            if !lessons.isHidden {
+                precondition(right.minX - (status.isHidden ? left.maxX : middle.maxX) >= 13)
+                precondition(abs(controller.view.bounds.width - right.maxX - 14) < 1)
+            }
+            return middle.minX
+        }
+        grey.stringValue = "Timer off"
+        let anchor = layoutBar(1250)
+        grey.stringValue = "Next execution in 1m 23s · 2 pending in Inbox"
+        precondition(layoutBar(1250) == anchor && anchor == 440 && !lessons.isHidden)
+        grey.stringValue = String(repeating: "W", count: 40)
+        precondition(layoutBar(1250) > anchor && !status.isHidden)
+        grey.stringValue = "Timer off"
+        status.title = String(repeating: "W", count: 55)
+        lessons.title = "Learning · 134 spam filter lessons · 28 star lessons"
+        precondition(layoutBar(900) < anchor && lessons.isHidden && !status.isHidden)
+        grey.stringValue = String(repeating: "W", count: 40)
+        _ = layoutBar(900)
+        precondition(status.isHidden && lessons.isHidden && !grey.isHidden)
+        (grey.stringValue, status.title, lessons.title) = original
+        _ = layoutBar(1250)
+        precondition(!status.isHidden && !lessons.isHidden)
+        print("PASS stable activity anchor, collision, hide order and restoration")
+        status.performClick(nil)
+        try await Task.sleep(for: .milliseconds(350))
+        func showsDetails(_ view: NSView) -> Bool {
+            if let text = view as? NSTextView, text.string.contains("Latest activity") && text.string.contains("Stopped at") { return true }
+            return view.subviews.contains(where: showsDetails)
+        }
+        precondition(NSApp.windows.filter { $0.isVisible }.compactMap { $0.contentView }.contains(where: showsDetails))
+        print("PASS stopped status opens activity popover")
+        try Data("pass".utf8).write(to: URL(fileURLWithPath: marker + ".success"))
     }
 
     @MainActor private static func checkSyncAnimation(in dir: URL) async throws {
@@ -587,6 +711,23 @@ struct SettingsFlows {
             precondition(item.agentDone && !item.isFlagged && notes.contains { $0.text.contains("recommendation only") })
         }
         print("PASS recommendation mode records both decisions without changing mail")
+        let activity = ctx.loop.lastActivity!
+        precondition(activity.recommendations == 2 && activity.moved == 0 && activity.starred == 0)
+        let review = activity.reviews[0]
+        var opened = ""
+        let details = RunActivityController(activity: activity, previous: nil, labels: ["test": "Test"]) { id in
+            opened = id
+            controller.revealMessage(id)
+            return true
+        }
+        let text = (details.view as! NSScrollView).documentView as! NSTextView
+        let range = (text.string as NSString).range(of: "#" + review.id)
+        precondition(range.location != NSNotFound && text.string.contains(review.subject) && text.string.contains(review.reason))
+        let link = text.textStorage!.attribute(.link, at: range.location, effectiveRange: nil)!
+        precondition(details.textView(text, clickedOnLink: link, at: range.location) && opened == review.id)
+        let selected = controller.tableView(table, viewFor: table.tableColumns.first { $0.identifier.rawValue == "id" }, row: table.selectedRow) as? NSTableCellView
+        precondition(selected?.textField?.stringValue.contains(review.id) == true)
+        print("PASS activity recommendations, subject, reason and ID navigation")
         let folderList = views.compactMap { $0 as? NSTableView }.first {
             $0.tableColumns.contains { $0.identifier.rawValue == "name" }
         }!

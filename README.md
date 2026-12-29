@@ -1,16 +1,18 @@
 # MacEmailAgent
 
-**MacEmailAgent filters spam, stars important messages and summarizes new mail using AI on your Mac.** It runs in the background while you keep using your favorite email app.
+**Keep the receipt. Skip the sale. Catch the deadline.** MacEmailAgent uses a local AI model to sort mail, flag important messages and answer questions across your accounts. Keep writing and replying in your usual email app.
 
-![Annotated MacEmailAgent window showing Attention stars, background sorting, learning from Spam moves, inbox chat and remote image blocking](img/guide/features.png)
+[**Download for Apple silicon**](https://github.com/SergeyFM/MacEmailAgent/releases/latest) · [First run](#try-it-on-your-mail) · [Set up with your agent](#let-your-agent-set-it-up)
 
-- **Filter the sale and keep the receipt.** When both come from the same shop, the agent can compare examples you kept and rejected to decide where the next message belongs.
-- **Spot important mail.** Get a Mac alert when the agent stars a message about a deadline or a personal request. IMAP syncs moves and stars to your other devices.
-- **Catch up across accounts.** Ask “What emails today?” for today’s list or type `/brief` for a seven-day summary. Inbox and Spam appear separately, so you can spot a missed message.
+![MacEmailAgent highlights deadlines, answers questions, blocks remote images and counts today’s mail](img/guide/features.png)
+
+- **See your whole day.** The blue **Today** total combines Inbox and Spam across accounts, even after a quiet check. Click it for mailbox totals and the latest decisions. Open any reviewed email by clicking its ID.
+- **Find what needs a reply.** Ask “What emails today?” for a list or type `/brief` for a seven-day briefing. Type an ID like `/1A` to see the folder, status and a detailed summary.
+- **Get a heads-up about deadlines.** The agent can star important messages and alert you on your Mac. IMAP syncs moves and stars to your other devices.
 - **Correct a mistake.** Ask “Why did you move #6A?” Choose **learn** to guide future decisions or **once** for a single message. Work and personal accounts keep separate examples.
 - **Run the AI on your Mac.** Classification and summaries use your local model. The reader blocks remote images by default. You choose whether to enable Telegram.
 
-[Try it on your mail](#try-it-on-your-mail) · [Chat commands](#chat-commands) · [How learning works](#how-learning-works) · [Privacy and recovery](#privacy-and-recovery)
+[Chat commands](#chat-commands) · [How learning works](#how-learning-works) · [Privacy and recovery](#privacy-and-recovery)
 
 ## Try it on your mail
 
@@ -44,7 +46,7 @@ Once configured, skip to [your first briefing](#get-your-first-briefing).
 ### Get your first briefing
 
 1. Press **⇧⌘R** to sync. The first sync marks existing mail Done so your archive stays put. The initial Inbox limit is 1,500 messages per account.
-2. Open **Chat** with **⌘L** and enter `/brief`. Pick an ID from the briefing and type it back, for example `#1A`, to read a more detailed summary.
+2. Open **Chat** with **⌘L** and enter `/brief`. Pick an ID from the briefing and type it back, for example `#1A`, to read a more detailed summary. An ID like `/ED6` also shows the account, folder, read status, Done or Pending, and Attention star.
 
 ![Two fictional accounts in one Inbox, with Agent chat below the message list and a selected email on the right](img/guide/unified.png)
 
@@ -70,13 +72,13 @@ Press **⌘L** to open Agent chat. Try **“What emails today?”** for a list, 
 | --- | --- |
 | What emails today? · `/today` | Sync and list messages dated today in the Mac’s time zone, up to 50 per Inbox and Spam folder per account. |
 | Check new messages and give me a report · `/brief` | Sync and summarize Inbox and Spam separately for the last seven days. The default is six messages per folder and account. Excerpts appear if the model is unavailable. |
-| What is EC1 about? · `EC1` · `#EC1` · `/EC1` | Summarize one message. |
+| What is EC1 about? · `EC1` · `#EC1` · `/EC1` | Show the account, folder, read status, Done status and star, then summarize the message. |
 | What’s new? · `/new` | Shows up to six recent cached Inbox messages per account and pending counts. |
 | Show my mailboxes · `/mailboxes` | Lists accounts, folders and cached message counts. |
 | Check email · `/check` | Syncs all accounts without sorting. Reports the time, number of accounts checked and new Inbox arrivals, then shows recent mail. |
 | Run the agent · `/run` | Requests a full sync and processing pass. Use `/status` for progress. |
 | `/attention` | Lists up to ten starred messages per account. |
-| Mark #1A as spam · `/spam 1A 2B` | Checks the full list, skips duplicates and learns from each Inbox move to Spam. |
+| Mark #1A as spam · `/spam 1A 2B` | Checks the full list, skips duplicates and learns from each Inbox move to Spam. Each confirmation includes the sender and subject. |
 | Mark #1A as not spam · `/unspam 1A` | Returns the message to Inbox and learns from the correction. |
 | `/star 1A` · `/unstar 1A` | Changes the Attention star without learning. |
 | `/important 1A` · `/unimportant 1A` | Adds or removes a star and records the correction. |
@@ -97,6 +99,8 @@ Chat groups exchanges by day, week and month. Mail listings use local dates and 
 
 One local model handles three jobs. **Spam** decides what to file, **Stars** identifies mail worth revisiting, and **Assistant** answers questions. The first two share a final decision, with Spam taking priority. Each has separate instructions in **Settings → Agents**.
 
+![An example of three decisions for the same shop. Move the sale to Spam, keep the receipt and star the pickup deadline.](img/guide/three-decisions.png)
+
 ### Show the agent what you mean
 
 | What you want | What to do |
@@ -115,7 +119,7 @@ If you’ve kept a receipt and rejected a promotion from the same address, the S
 
 ### See what influenced the decision
 
-- **Learning** shows corrections and patterns for the current account. In **Settings → Agents**, each **Inspect** button opens a separate view. Choose the account for Spam or Stars.
+- **Learning** on the right counts saved lessons for the selected account. Spam filter lessons include both spam and legitimate mail. Star lessons record when you taught the agent to add or remove a star. Hover for the breakdown or click to inspect the agents. In **Settings → Agents**, each **Inspect** button opens a separate view. Choose the account for Spam or Stars.
 - **Patterns** lets you search for senders and phrases. **Conflicts** shows evidence on both sides. A percentage measures agreement among examples, not the chance that the message is spam.
 - **Disable** pauses a pattern. Pick a label to override it, or **Use learned result** to remove the override. **Forget** excludes past examples from that pattern. New feedback can teach it again.
 - **Preview agent prompt** on a message shows what the app would send to the local model using current settings and cached mail. Opening it makes no model request. The Assistant inspector shows chat and briefing instructions.
@@ -140,16 +144,18 @@ Each analysis replaces the working set. Your corrections, overrides, history and
 | Move out of spam | Return to Inbox. Choose **learn** to provide an example or **once** to change only that message. |
 | Chat ⌘L | Ask about a short message ID, for example “Why did you move #6A?” |
 | Log ⇧⌘L | Search recorded reasons, lessons and errors. Filter by category and severity. |
-| Stop (red square) ⌘. | Cancel the dialog to continue or confirm **Stop Everything** to interrupt work and turn off the timer. |
+| Stop (red square) ⌘. | Click once to lift the glass cover, then again to stop. Click elsewhere or press Esc to cancel. ⌘. uses a confirmation dialog. Forced stop cancels active work, turns off the timer and pauses Telegram commands. Run or turn the timer on to resume commands. |
 | Finish & stop (gray square) ⌥⌘. | Disable the timer and finish the current unit of work. |
 
 Search applies to the open folder and cached text. Try `invoice "Project Atlas" 202?` or `statem*`. Click headers to sort. Drag dividers or reorder columns. Chat and Log open independently under the message list in the middle pane. Log stays below Chat. The folders and reader keep their full height.
 
 ### Unified mailboxes
 
-Use the tray icons below Mailboxes to switch between separate accounts and a unified list. New installations start unified. The Mailbox column shows the account for each row. Spam and Trash use each account’s folder settings. Custom folders match by full path. Mixed selections stay in their original accounts, and a missing destination blocks the move. The adjacent trash icon opens a separate review for permanent cleanup across accounts.
+Use the tray icons below Mailboxes to switch between separate accounts and a unified list. New installations start unified. Each account gets a muted color. In separate view it highlights the mailbox name row. In unified view it highlights each message’s **Mailbox** cell. Choose a different shade in **Settings → Mailboxes → Mailbox color**, then save. Spam and Trash use each account’s folder settings. Custom folders match by full path. Mixed selections stay in their original accounts, and a missing destination blocks the move. The adjacent trash icon opens a separate review for permanent cleanup across accounts.
 
 ### Find pending mail and review decisions
+
+The blue **Today** total counts all visible emails dated today in Inbox and Spam across accounts. It uses cached mail and resets at local midnight. Click it for a breakdown by account and the latest review. Each entry shows the subject, decision and reason. Click an ID to open that email in its current folder. A quiet check keeps the last email review available until you quit. The summary counts pending mail across accounts at the end of the run. The grey folder count beside it is live. When space is tight, Learning hides first, then the blue total. Widen the window to bring them back.
 
 Switch to **From**, **To** or **Subject** for A → Z (↑). **Date** starts with the newest messages and **ID** with the highest number (↓). Clicking the same heading again reverses the order. The list scrolls to the first row after sorting. Each folder in each account remembers its own sort column and direction. Unified and separate views save independent column layouts. The address switches apply across views.
 
@@ -164,7 +170,7 @@ Click the magnifying glass in **Search or filter** and choose **Pending**. The s
 
 ### Inspect a message
 
-![The mail window with From and To, message details and Agent chat](img/guide/mail.png)
+![Separate mailboxes with colored account headers, Agent chat and a message open in the offline HTML reader](img/guide/mail.png)
 
 The screenshots use fictional mail. Check **From** to show sender addresses only. Check **To** to show recipient addresses only. Uncheck either to prefer names. When a name is missing, the address stays visible. The two choices are saved independently. Click the header text to sort, drag its edge to resize or scroll horizontally to reach hidden columns.
 
@@ -181,7 +187,15 @@ Opening links launches an external app. Mail sync and body downloads still conta
 
 ## Reports and Telegram
 
-In **Settings → Alerts & reports**, choose daily or weekly reports. Each report counts arrivals and moves to Spam since the last successful report. It also lists new messages still in Inbox, with ★ for Attention. Agent chat keeps a copy. Counts carry forward if delivery fails on every enabled channel.
+In **Settings → Alerts & reports**, choose daily or weekly reports and set **Report time** (default 8 AM local time). With the timer on, the agent checks at the scheduled time. Delivery follows a successful run and can be later if the Mac is asleep or the agent is busy. Each report counts arrivals and moves to Spam since the last successful report. It also lists new messages still in Inbox, with ★ for Attention. Agent chat keeps a copy. Counts carry forward if delivery fails on every enabled channel.
+
+![Alerts and reports settings with the local daily report time set to 8 AM](img/guide/reports.png)
+
+**Today and the scheduled report cover different periods.** Today counts messages dated since local midnight that are still in Inbox or Spam. The report counts arrivals and Spam moves since the previous successful report.
+
+### Connection alerts
+
+Agent chat records mail connection alerts, local model alerts and Attention notifications. A failed mail sync starts a two-minute grace period for that account. The first failed sync at or after two minutes triggers an alert. If the next sync succeeds before any alert goes out, both notices stay silent. After an alert, the first successful sync posts one recovery notice. The Activity log shows failures immediately.
 
 ### Get alerts on your phone
 

@@ -147,7 +147,7 @@ final class ChatPanelView: NSView {
         guard !text.isEmpty else { return }
         input.stringValue = ""
         followNext = true
-        Task {
+        ctx.jobs.run { [self] in
             _ = await ctx.chat.submit(text, in: ctx)
             refresh()
         }

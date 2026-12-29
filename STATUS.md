@@ -1,5 +1,41 @@
 # MacEmailAgent development history
 
+## 0.42.9
+
+The blue status counts today’s mail across all accounts. Click for per-account Inbox and Spam totals and recent agent decisions.
+
+## 0.42.8
+
+The activity link stays in place as the countdown changes. Narrow windows hide Learning first and then the activity link, keeping the grey status visible.
+
+## 0.42.7
+
+The grey status sits on the left beside the clickable activity summary. Learning shows separate spam filter and star lesson counts on the right. Hover for the account and a breakdown of the saved feedback.
+
+## 0.42.6
+
+The status bar shows timestamped email outcomes. Click the summary for subjects, decisions, reasons and links to the messages. Quiet checks keep the last review accessible during the session.
+
+## 0.42.5
+
+The red toolbar button has a hinged glass cover. Click twice to force stop. Forced stop also interrupts queued chat, mailbox cleanup, star changes and setup requests, and pauses Telegram polling.
+
+## 0.42.4
+
+The reading pane keeps scrolling mail below the mode selector even without attachments. The subject and address block retain a 22 px horizontal inset when messages reset page padding.
+
+## 0.42.3
+
+Per-account colors highlight mailbox headers in separate view and Mailbox cells in unified view. Choose a custom color in Mailboxes settings.
+
+## 0.42.2
+
+Spam confirmations include the sender and subject. Message IDs show the folder and current stored status. Alerts & reports has a local time picker with an 8 AM default. The timer checks at the scheduled time.
+
+## 0.42.1
+
+Agent chat records connection, local model and Attention alerts. Mail outages require a second failed check at least two minutes after the first failure. Brief outages recover silently.
+
 ## 0.42.0
 
 Direct agent setup accepts partial changes over standard input, including accounts and model profiles by ID. The guide opens with an annotated mailbox and the setup instructions work as a standalone Markdown file.

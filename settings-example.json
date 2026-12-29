@@ -59,7 +59,7 @@
     "telegramChatID": "",
     "telegramBaseURL": "https://api.telegram.org",
     "dailyReportEnabled": true,
-    "dailyReportHour": 0,
+    "dailyReportHour": 8,
     "dailyReportMinute": 0,
     "reportPeriod": "daily",
     "weeklyDay": 4
