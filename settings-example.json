@@ -10,20 +10,16 @@
     "maxToolSteps": 6,
     "requestTimeoutSeconds": 300,
     "timerStart": "off",
-    "activeProfileID": "qwen4",
+    "activeProfileID": "omlx",
     "profiles": [
       {
-        "id": "qwen4",
-        "name": "oMLX Qwen4 Splash",
+        "id": "omlx",
+        "name": "Local oMLX",
         "baseURL": "http://127.0.0.1:1235/v1",
         "model": "Qwen4-35B-A3B-OUnc-oQ6e-splash",
-        "apiKey": ""
-      },
-      {
-        "id": "qwen38",
-        "name": "oMLX Qwen3.8 Splash",
-        "baseURL": "http://127.0.0.1:1235/v1",
-        "model": "Qwen3.8-27B-U-ORtr-8bit-splash",
+        "preferLoadedModel": false,
+        "allowedModelIDs": ["Qwen3.8-27B-U-ORtr-8bit-splash"],
+        "reasoningByModel": {},
         "apiKey": ""
       }
     ]

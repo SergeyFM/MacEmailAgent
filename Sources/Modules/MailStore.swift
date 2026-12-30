@@ -776,14 +776,15 @@ final class MailStore {
         return rows
     }
 
-    func recentMail(accountID: String, mailbox: String, since: Date, limit: Int) throws -> [MailMessage] {
+    func recentMail(accountID: String, mailbox: String, since: Date, through: Date, limit: Int) throws -> [MailMessage] {
         let stmt = try db.stmt(Self.msgCols + """
          WHERE account_id=?1 AND mailbox=?2 AND \(Self.visible)
-           AND (date_epoch >= ?3 OR (date_epoch = 0 AND agent_done_by != 'system' AND first_seen >= ?4))
+           AND (date_epoch BETWEEN ?3 AND ?6 OR (date_epoch = 0 AND agent_done_by != 'system' AND first_seen BETWEEN ?4 AND ?7))
          ORDER BY date_epoch DESC, uid DESC LIMIT ?5
         """)
         stmt.bindText(accountID, 1).bindText(mailbox, 2).bindInt(Int(since.timeIntervalSince1970), 3)
             .bindText(ISO8601DateFormatter().string(from: since), 4).bindInt(limit, 5)
+            .bindInt(Int(through.timeIntervalSince1970), 6).bindText(ISO8601DateFormatter().string(from: through), 7)
         var rows = [MailMessage]()
         while stmt.step() { rows.append(hydrate(stmt)) }
         return rows

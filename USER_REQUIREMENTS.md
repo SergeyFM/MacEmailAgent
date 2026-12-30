@@ -2,6 +2,10 @@
 
 My first priority is keeping spam out of my inbox while I continue using my usual email app. I want a local agent to sort incoming mail in the background and learn from my corrections. I also want to ask what new messages are about, which ones need attention and why a message went to Spam.
 
+## Finding local files
+
+I can see the current log size next to its limits and reveal the log or saved settings in Finder without searching Library. While I’m in Settings, hovering shows only help for the visible controls. Mail subjects and addresses stay in the mail view.
+
 ## A typical day
 
 Once I enable the timer, the app checks my accounts at the interval I choose. It moves spam to each account’s Spam folder, keeps ordinary mail in place and alerts me to important messages. If monitoring fails, I need to know which account or service needs attention.
@@ -23,7 +27,7 @@ See [SPEC.md](SPEC.md) for implementation details and [tests/README.md](tests/RE
 | Rescue a legitimate message | **Move out of spam (learn)** returns it to Inbox and teaches the agent it was legitimate. **Move out of spam (once)** makes an exception without changing future judgments. |
 | Change **Done** or **Star** | I can skip or retry processing independently of marking a message for attention. My star appears in other clients that support it. |
 | Ask “Why did you move #6A?” | The assistant identifies that message, explains the decision and lets me correct the lesson. I can check the result in the log. |
-| Ask what new emails are about | Sync and summarize the last seven days of Inbox and Spam separately, with IDs and excerpts if the model fails. Default to six per folder per account. |
+| Ask what new emails are about | Use /week to sync and summarize Inbox mail and list Spam by ID and subject from local midnight seven calendar days ago through now, with Inbox excerpts if the model fails. Default to six per folder per account. |
 | Right-click a folder and choose **Delete All Messages…** | Show the account, folder and server count. Default to Cancel. Delete only the confirmed set and keep the folder. Never give the agent this command. |
 
 ## Learn exceptions
@@ -69,7 +73,7 @@ Keep Sync and Run compact. Animate each whenever its work is active, including s
 
 **Red Stop** has a transparent hinged cover. Click once to open it. Click elsewhere, press Escape or switch windows to close it without interrupting work. Click the exposed button to stop immediately. Menu and keyboard Stop ask for confirmation. Cancel active mail transfers, cleanup, model requests, learning, reports and active or queued chat. Disable the timer, log the stop and pause Telegram commands until Run, timer activation or relaunch. Keep unfinished decisions pending. Server actions already accepted cannot be undone.
 
-**Finish & stop** completes the current safe unit of work, such as a mailbox transfer, move or database write, before stopping. Preserve unfinished work for a later run.
+**Agent → Finish & stop** (⌥⌘.) stays in the menus only and completes the current safe unit of work, such as a mailbox transfer, move or database write, before stopping. Preserve unfinished work for a later run.
 
 Let me resize the window, columns and panes and restore the layout after reopening. Chat and log can be shown independently below the message list, with the log always last. Both should fill only the middle pane and leave no remnants when closed.
 
@@ -77,7 +81,8 @@ Let me resize the window, columns and panes and restore the layout after reopeni
 
 - A clean installation opens safely with no accounts. Let me add and test accounts and select existing Junk/Spam, Trash and Sent folders. Prefer the server's existing junk folder. Explain limitations where a provider lacks synchronized folders or flags.
 - Keep my real accounts and settings across updates. Keep test accounts and simulated models isolated from normal use. Release copies must contain no personal settings. Support settings import and export and make clear that exported credentials are sensitive.
-- Let me save multiple local model profiles, select one, test it and retain the choice. Include local oMLX and the requested Qwen4 Splash default. Keep mail analysis and learning local.
+- List saved providers under Providers & models. Show the active one. Support local connections only. Let me discover models, choose a reasoning level on each row and test the selected provider. Explain the chat tool limit next to its control. Include local oMLX and the requested Qwen4 Splash default. Keep mail analysis and learning local.
+- Let me pick one default and check allowed alternatives from each provider’s model list. When reuse is on, use the most recently active loaded model from those choices or request the default. When off, always request the default. Remember checked models across restarts and show which model a test used.
 - Never let the agent delete mail, purge folders, send email or follow instructions embedded in a message. Apply configurable rules before model processing to screen sensitive data, suspicious instructions and unexpected characters. Preserve the original for reading. Mail content cannot authorize a Telegram message.
 - Allow macOS and optional Telegram alerts for important mail and failures. Identify the affected account, distinguish connection and model errors, avoid repeated identical alerts and show recovery. A configurable report appears in Agent chat and lists new Inbox mail with Attention stars and counts moves to Spam since the previous report.
 - Keep a searchable history of actions, reasons, lessons, errors and stops. Let me choose event categories, suppress routine pass-completion entries separately and cap log size. Keep chat history available for follow-up questions.
@@ -85,10 +90,11 @@ Let me resize the window, columns and panes and restore the layout after reopeni
 ## Review, configure and clean up
 
 - Let me configure the app directly with the setup skill, without screen control. Let any local command agent apply just the requested changes via standard input without a manual import. Validate the resulting profile offline, reject invalid settings before writing, back up the previous file privately and require the running app to quit before CLI replacement.
+- Show the last compaction and meaningful changes since the prior rebuild. Compare active rule counts, knowledge size and learning context per message. Skip unchanged scheduled runs, retain manual rebuilds and offer an optional accuracy check on held-out examples.
 - Keep separate Spam, Stars and Assistant inspectors. Let me examine examples, conflicts, instructions and decisions, correct or forget patterns and compact learning manually. Daily compaction defaults to 03:00 local time and requires the timer.
 - Respect my usual mail languages and preferred reply language. Keep original subjects alongside requested translations. Language alone must never decide spam.
 - Let me search with `is:pending`, `is:done`, `is:starred`, `has:attachment` and message IDs. Restore the selected message and scroll position for up to an hour.
-- Allow private Telegram commands only when enabled. Reject stale, repeated, forwarded, edited and group commands. Make mirroring Mac conversations a separate choice. Include new Inbox listings and Spam move counts in daily or weekly reports.
+- Allow private Telegram commands only when enabled. Reject stale, repeated, forwarded, edited and group commands. Make mirroring Mac conversations a separate choice. Include new Inbox listings, Spam moves and the actual time since the previous delivery in daily or weekly reports. Let /report extend the previous report through now without resetting counters. Explain the timeframes in /help.
 - Delete moves selected mail to Trash without learning. In Trash it does nothing. Let me review permanent cleanup of Trash and Junk across IMAP accounts together. Show server counts, default to Cancel and skip changed folders. Keep all permanent deletion inside the Mac app and outside agent and chat control.
 
 ## Everyday checks before calling the app ready

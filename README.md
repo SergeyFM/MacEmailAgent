@@ -7,16 +7,16 @@
 ![MacEmailAgent highlights deadlines, answers questions, blocks remote images and counts today’s mail](img/guide/features.png)
 
 - **See your whole day.** The blue **Today** total combines Inbox and Spam across accounts, even after a quiet check. Click it for mailbox totals and the latest decisions. Open any reviewed email by clicking its ID.
-- **Find what needs a reply.** Ask “What emails today?” for a list or type `/brief` for a seven-day briefing. Type an ID like `/1A` to see the folder, status and a detailed summary.
+- **Find what needs a reply.** Ask “What emails today?” for a list or type `/week` for a weekly briefing. Type an ID like `/1A` to see the folder, status and a detailed summary.
 - **Get a heads-up about deadlines.** The agent can star important messages and alert you on your Mac. IMAP syncs moves and stars to your other devices.
 - **Correct a mistake.** Ask “Why did you move #6A?” Choose **learn** to guide future decisions or **once** for a single message. Work and personal accounts keep separate examples.
 - **Run the AI on your Mac.** Classification and summaries use your local model. The reader blocks remote images by default. You choose whether to enable Telegram.
 
-[Chat commands](#chat-commands) · [How learning works](#how-learning-works) · [Privacy and recovery](#privacy-and-recovery)
+[Chat commands](#chat-commands) · [How learning works](#how-learning-works) · [Find your files](#find-your-files) · [Privacy and recovery](#privacy-and-recovery)
 
 ## Try it on your mail
 
-You’ll need an Apple silicon Mac running macOS 14 or later, a mailbox and a local model server such as oMLX with an OpenAI-compatible chat model loaded. IMAP gives you synchronized folders and stars. With POP3, filing and stars stay on this Mac.
+You’ll need an Apple silicon Mac running macOS 14 or later, a mailbox and a local model server such as oMLX with an OpenAI-compatible chat model installed. IMAP gives you synchronized folders and stars. With POP3, filing and stars stay on this Mac.
 
 **Install from the ZIP.** Extract the archive, move MacEmailAgent.app to Applications and open it. The app is locally signed and has not been notarized. macOS may block the first launch. Verify the source before opening. If you’re upgrading, quit the previous copy first. Your profile lives outside the app.
 
@@ -40,13 +40,13 @@ Once configured, skip to [your first briefing](#get-your-first-briefing).
 ### Set up by hand
 
 1. Open **Settings → Mailboxes → Add mailbox**. Enter your login and incoming server. IMAP with TLS usually uses port 993. Choose OAuth2 if your provider requires it. Click **Test connection and find folders** and choose distinct Spam, Trash and Sent folders.
-2. In **Local models**, select a saved profile or **Add model**. The default address is `http://127.0.0.1:1235/v1`. Click **Find models**, choose an installed model and click **Test model**. You can also enter the model ID manually.
+2. In **Providers & models**, select a provider or click **Add provider**. The default address is `http://127.0.0.1:1235/v1`. Click **Find models**, check the models you want and select one **Default**. Turn on **Prefer an already loaded model** to reuse them. Click **Test model**, then **Save**.
 3. Leave the timer off. Click **Save**, then **Close**.
 
 ### Get your first briefing
 
 1. Press **⇧⌘R** to sync. The first sync marks existing mail Done so your archive stays put. The initial Inbox limit is 1,500 messages per account.
-2. Open **Chat** with **⌘L** and enter `/brief`. Pick an ID from the briefing and type it back, for example `#1A`, to read a more detailed summary. An ID like `/ED6` also shows the account, folder, read status, Done or Pending, and Attention star.
+2. Open **Chat** with **⌘L** and enter `/week`. Pick an ID from the briefing and type it back, for example `#1A`, to read a more detailed summary. An ID like `/ED6` also shows the account, folder, read status, Done or Pending, and Attention star.
 
 ![Two fictional accounts in one Inbox, with Agent chat below the message list and a selected email on the right](img/guide/unified.png)
 
@@ -70,10 +70,10 @@ Press **⌘L** to open Agent chat. Try **“What emails today?”** for a list, 
 
 | Ask or type | What happens |
 | --- | --- |
-| What emails today? · `/today` | Sync and list messages dated today in the Mac’s time zone, up to 50 per Inbox and Spam folder per account. |
-| Check new messages and give me a report · `/brief` | Sync and summarize Inbox and Spam separately for the last seven days. The default is six messages per folder and account. Excerpts appear if the model is unavailable. |
+| What emails today? · `/today` | Sync and list messages dated from 00:00 today in the Mac’s time zone, up to 50 per Inbox and Spam folder per account. |
+| Check new messages and give me a report · `/week` | Sync and summarize Inbox mail and list Spam by ID and subject from 00:00 seven calendar days ago through now. The default is six messages per folder and account. Inbox excerpts appear if the model is unavailable. |
 | What is EC1 about? · `EC1` · `#EC1` · `/EC1` | Show the account, folder, read status, Done status and star, then summarize the message. |
-| What’s new? · `/new` | Shows up to six recent cached Inbox messages per account and pending counts. |
+| `/report` | Extend the last delivered report through now without resetting counts. At 11 AM after a normal 8 AM daily report, this covers 27 hours. |
 | Show my mailboxes · `/mailboxes` | Lists accounts, folders and cached message counts. |
 | Check email · `/check` | Syncs all accounts without sorting. Reports the time, number of accounts checked and new Inbox arrivals, then shows recent mail. |
 | Run the agent · `/run` | Requests a full sync and processing pass. Use `/status` for progress. |
@@ -126,11 +126,17 @@ If you’ve kept a receipt and rejected a promotion from the same address, the S
 
 ### Manage older examples
 
-Before the first analysis, each sorting agent considers the latest 500 feedback examples per outcome and account. Recent corrections carry more weight. Automatic predictions are excluded. **Patterns per agent** limits matches per email. Zero pauses personalization. **Messages per folder** limits the explicit learn-from-mailbox action.
+Before the first analysis, each sorting agent considers the latest 500 feedback examples per outcome and account. Recent corrections carry more weight. Automatic predictions are excluded. **Max matching patterns per email per agent** sets a separate limit for Spam and Attention. Each uses its strongest matches for the current email. Zero pauses personalization and keeps saved patterns and corrections. **Messages per folder** limits the explicit learn-from-mailbox action.
 
 **Analyze and compact all learning** reviews saved feedback and keeps up to 128 automatic patterns per sorting agent per account. For example, “Project monthly review”, “Project annual review” and “Project budget review” can become a preference for “project … review”. This needs three consistent examples across at least two subjects. A contrary example suspends the generalization.
 
-Each analysis replaces the working set. Your corrections, overrides, history and instructions stay on disk. **Compact learning daily** defaults to **03:00** local time. Scheduled analysis and catch-up require the agent timer. Manual analysis works with the timer off and covers that day.
+**Agents → Learning compaction** compares active rules, active knowledge base size, rules used per email and learning tokens before and after the last rebuild. Size counts encoded active rules and supporting evidence. It excludes archived feedback and database overhead. Changes since the previous successful run count new feedback and added, removed or modified rules. The first run establishes the baseline.
+
+**Learning context** covers the matching guidance included in the classification prompt. The app replays up to 100 recent feedback examples per account. It counts tokens locally using the configured default Splash model’s vocabulary when available, otherwise it estimates three UTF-8 bytes per token. Email content, instructions and separate purpose comparisons are excluded.
+
+**View details** shows how many candidates overlapped and how many exceeded the 128 automatic slots per account and agent. These are counts from a full rebuild. An unchanged scheduled check keeps the previous results and records the skip. Manual analysis always rebuilds. Daily checks default to 03:00 local time with the timer on.
+
+**Evaluate accuracy…** optionally classifies up to 12 held-out feedback excerpts per account with the saved default model. It compares learning from recent feedback against a compacted training set, excluding the test excerpts and duplicates from both. The result is a small sample of Spam and Attention accuracy. It does not update the live rules or move mail.
 
 ## Everyday use
 
@@ -145,7 +151,7 @@ Each analysis replaces the working set. Your corrections, overrides, history and
 | Chat ⌘L | Ask about a short message ID, for example “Why did you move #6A?” |
 | Log ⇧⌘L | Search recorded reasons, lessons and errors. Filter by category and severity. |
 | Stop (red square) ⌘. | Click once to lift the glass cover, then again to stop. Click elsewhere or press Esc to cancel. ⌘. uses a confirmation dialog. Forced stop cancels active work, turns off the timer and pauses Telegram commands. Run or turn the timer on to resume commands. |
-| Finish & stop (gray square) ⌥⌘. | Disable the timer and finish the current unit of work. |
+| Agent → Finish & stop ⌥⌘. | Disable the timer and finish the current unit of work. |
 
 Search applies to the open folder and cached text. Try `invoice "Project Atlas" 202?` or `statem*`. Click headers to sort. Drag dividers or reorder columns. Chat and Log open independently under the message list in the middle pane. Log stays below Chat. The folders and reader keep their full height.
 
@@ -187,7 +193,11 @@ Opening links launches an external app. Mail sync and body downloads still conta
 
 ## Reports and Telegram
 
-In **Settings → Alerts & reports**, choose daily or weekly reports and set **Report time** (default 8 AM local time). With the timer on, the agent checks at the scheduled time. Delivery follows a successful run and can be later if the Mac is asleep or the agent is busy. Each report counts arrivals and moves to Spam since the last successful report. It also lists new messages still in Inbox, with ★ for Attention. Agent chat keeps a copy. Counts carry forward if delivery fails on every enabled channel.
+At 11 AM, **/today** starts at midnight. **/report** includes the period covered by your last delivered report plus the hours since delivery. **/week** starts at midnight seven calendar days ago. Here’s how those windows compare on a normal day with an 8 AM report.
+
+![At 11 AM, today covers 11 hours, report covers 27 hours and week covers seven days plus 11 hours](img/guide/report-windows.png)
+
+In **Settings → Alerts & reports**, choose daily or weekly reports and set **Report time** (default 8 AM local time). With the timer on, the agent checks at the scheduled time. Delivery follows a successful run and can be later if the Mac is asleep or the agent is busy. Each report shows its local start and end times and elapsed hours since the previous successful report (normally 24 hours for daily reports). It counts arrivals and Spam moves in that interval. Moving older messages can make the move count higher than arrivals. It also lists new messages still in Inbox, with ★ for Attention. Agent chat keeps a copy. Counts carry forward if delivery fails on every enabled channel.
 
 ![Alerts and reports settings with the local daily report time set to 8 AM](img/guide/reports.png)
 
@@ -213,9 +223,24 @@ Only direct messages from the configured private account can trigger commands. T
 
 ## Local model setup
 
-Select the profile that matches the model running on your Mac. **Find models** queries the local server. **Test model** sends a short sample without your email. Save to make the profile active.
+Open **Settings → Providers & models** and select the active provider. Only local servers are supported. Click **Find models** or enter a model ID and click **Add ID**. Check **Use model** for each model you want, then select **Default** on one row. The default stays checked.
 
-![Local model setup with the server, profile and model picker](img/guide/models.png)
+Choose **Reasoning** separately for each model. **Server** lets the provider decide. **Off** disables thinking. For the Splash models, Qwen4 maps Medium to Low, while Qwen3.8 supports Medium directly. Higher effort may take longer.
+
+**Chat tool limit** caps tool calls for one free-form question. Listing messages, opening two emails and replying through a tool uses four calls. The default is six. This setting does not limit automatic sorting or the number of emails in a listing.
+
+| Prefer an already loaded model | Which model gets the request? |
+| --- | --- |
+| Off (initial setting) | Always the default, even if a different model is already running. |
+| On | The most recently active loaded model among the default and checked alternatives. If none are loaded, the app requests the default. |
+
+For example, if you choose Qwen4 as the default and check Qwen3.8, the app can reuse Qwen3.8 while it’s running. An unchecked model is ignored. The server handles loading. The app never sends an unload command.
+
+**Test model** tries the current selection with a short sample and shows the requested model. **Save** keeps the choices for this profile. Turning reuse off keeps your checkmarks.
+
+**oMLX setup tip.** A server may list installed models without a key but require one for loaded status. If the status check fails, the app requests the default. Enter the provider’s API key in the profile and test again. The activity log records the requested model.
+
+![Local model setup with a default and a checked alternative](img/guide/models.png)
 
 ## Setup skill
 
@@ -225,10 +250,22 @@ If you already have a complete settings file, choose **Settings → Import**, re
 
 ## Privacy and recovery
 
+### Find your files
+
+Open **Settings → Activity log**. The first card shows the current log size, refreshed every two seconds. Click either path to select the file in Finder. You can also click **Log** in the log panel to reveal the log. If the file hasn’t been created yet, Finder opens its folder.
+
+![Activity log with the current size, clickable log and settings paths, retention and event filters](img/guide/activity.png)
+
+- **settings.json** contains the saved configuration. Use Settings or the setup skill to make changes. For a portable copy, choose **Export**.
+- **logs/macemailagent.log** records the events you enable. Set the maximum size below the file links. The app removes older entries when the log exceeds the limit.
+- **mailstore.sqlite3** holds cached mail and learning data. Leave its `-wal` and `-shm` companion files in place. Quit the app before copying the whole profile for a backup.
+
+### Protect your data
+
 - **Settings exports include passwords, API keys and tokens.** Keep exports and backups private. The app stores local data under `~/Library/Application Support/MacEmailAgent/`. The JSON settings, SQLite cache, attachments, logs and Telegram outbox can contain personal information. A failed Telegram delivery may be recorded in the local outbox. The app does not automatically resend outbox entries.
 - Keep TLS certificate verification enabled. A certificate error can indicate the wrong server. Check the hostname and certificate with the provider. The ignore-errors setting affects all mail accounts.
 - The model endpoint must use loopback. Guardrails filter model input. They leave the source message intact.
-- If the model fails, check **Local models → Test model**, then retry **Run agent now**. Sync and reading remain available. If a move reports a missing COPYUID, inspect both folders before retrying. The server may already have copied the message.
+- If the model fails, check **Providers & models → Test model**, then retry **Run agent now**. Sync and reading remain available. If a move reports a missing COPYUID, inspect both folders before retrying. The server may already have copied the message.
 
 ### Permanent deletion
 

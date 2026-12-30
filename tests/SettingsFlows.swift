@@ -24,6 +24,11 @@ struct SettingsFlows {
             return
         }
         let ctx = try AppContext.make(directory: dir)
+        try ctx.settings.update { settings in
+            for i in settings.llm.profiles.indices {
+                settings.llm.profiles[i].baseURL = "http://127.0.0.1:29931/v1"
+            }
+        }
         let pane = SettingsPaneController(ctx: ctx)
         let view = pane.view
         view.frame = NSRect(x: 0, y: 0, width: 1024, height: 700)
@@ -94,20 +99,34 @@ struct SettingsFlows {
             check(ctx.settings.settings.notifications.telegramChatID == "-12345", "Telegram selection persists")
         }
         open(1)
-        button("Add model").performClick(nil)
         let qwen = ctx.settings.settings.llm.activeModel
+        check(button("Local oMLX").state == .on, "active provider is selected")
+        let splash = controls(NSPopUpButton.self).first { $0.identifier?.rawValue == LLMProfile.splash38 }!
+        check(splash.itemTitles.contains("Medium") && !splash.itemTitles.contains("High"), "Qwen3.8 reasoning levels")
+        splash.selectItem(withTitle: "Medium")
+        splash.sendAction(splash.action, to: splash.target)
+        let q4 = controls(NSPopUpButton.self).first { $0.identifier?.rawValue == qwen }!
+        check(q4.itemTitles.contains("Low") && !q4.itemTitles.contains("Medium"), "Qwen4 reasoning levels")
+        button("Add provider").performClick(nil)
+        check(button("New provider").state == .on, "new provider becomes active")
+        button("Find models").performClick(nil)
         for _ in 0..<100 {
-            if controls(NSPopUpButton.self).contains(where: { $0.itemTitles.contains(qwen) }) { break }
+            if controls(NSButton.self).contains(where: { $0.title == qwen }) { break }
             try await Task.sleep(nanoseconds: 150_000_000)
         }
-        let list = controls(NSPopUpButton.self).first { $0.itemTitles.contains(qwen) }
-        check(list != nil, "local model picker contains Qwen4 Splash")
-        guard let list else { return }
-        list.selectItem(withTitle: qwen)
-        list.sendAction(list.action, to: list.target)
+        check(controls(NSButton.self).contains { $0.title == qwen }, "model list contains Qwen4 Splash")
+        button("warm").performClick(nil)
+        button("other").performClick(nil)
+        let primary = controls(NSButton.self).first { $0.identifier?.rawValue == qwen && $0.title.isEmpty }!
+        primary.performClick(nil)
+        button(qwen).performClick(nil)
+        check(button(qwen).state == .on, "default model stays checked")
+        button("Prefer an already loaded model").performClick(nil)
         button("Save").performClick(nil)
         let saved = try SettingsStore.load(from: dir.appendingPathComponent("settings.json"))
-        check(saved.llm.activeProfile.model == qwen && saved.llm.activeProfile.name == qwen, "model selection persisted")
+        check(saved.llm.activeProfile.preferLoadedModel && Set(saved.llm.activeProfile.allowedModelIDs) == ["other", "warm"], "model checklist and reuse persisted")
+        check(saved.llm.activeProfile.model == qwen && saved.llm.activeProfile.name == "New provider", "provider default persisted")
+        check(saved.llm.profiles.first?.reasoningByModel[LLMProfile.splash38] == "medium", "reasoning persists per provider and model")
         open(3)
         check(controls(NSTextView.self).count == 3, "three agent editors")
         var inspected = [LearningInspector.Agent]()
@@ -174,9 +193,10 @@ struct SettingsFlows {
         let field = searchItem.view as! NSSearchField
         let listView = tree(root).compactMap { $0 as? NSTableView }.first { $0.tableColumns.count >= 5 }!
         let forced = main.toolbar(bar, itemForItemIdentifier: .init("stop"), willBeInsertedIntoToolbar: true)!
-        let graceful = main.toolbar(bar, itemForItemIdentifier: .init("finishStop"), willBeInsertedIntoToolbar: true)!
-        check(forced.view is GuardedStopButton && graceful.action == #selector(main.finishStopAction),
-              "stop buttons retain distinct actions")
+        let allowed = main.toolbarAllowedItemIdentifiers(bar)
+        check(forced.view is GuardedStopButton && allowed.contains(.init("stop")) &&
+              !allowed.contains(.init("finishStop")) && main.responds(to: #selector(main.finishStopAction)),
+              "only emergency stop appears in the toolbar, graceful stop remains a menu action")
         let viewport = NSRect(x: 100, y: 300, width: 500, height: 330)
         func offset(_ y: CGFloat) -> CGFloat? {
             MainViewController.followOffset(row: NSRect(x: 0, y: y, width: 900, height: 30), visible: viewport)
@@ -422,20 +442,31 @@ struct SettingsFlows {
         check(metric("Spam.Mixed") == current.learning[.spam]?.mixed.formatted() && metric("Spam.Overrides") == "0", "mixed evidence and overrides displayed")
         check(metric("Assistant.Your messages") == current.userMessages.formatted() && current.userMessages > 0 &&
               metric("Assistant.Assistant posts") == current.assistantMessages.formatted() && current.chatBytes >= 6, "Assistant shows saved chat activity")
+        check(metric("learning.compactionStatus") == "Last successful compaction · Never", "no previous compaction shown explicitly")
         let run = button("Analyze and compact all learning")
         run.performClick(nil)
         for _ in 0..<100 where !run.isEnabled { try await Task.sleep(for: .milliseconds(30)) }
         let report = try ctx.learning.lastCompaction()
+        let stamp = report!.date.formatted(date: .abbreviated, time: .shortened)
+        check(metric("learning.compactionStatus") == "Last successful compaction · " + stamp + "\n" + report!.details, "last successful compaction above counts")
+        check(report?.comparison?.tested == 5 && (report!.comparison?.after.knowledgeBytes ?? 0) > 0 && tree(view).contains { $0 is NSGridView }, "persisted before and after results")
+        let legacy = LearningStore.Compaction(date: Date())
+        check(legacy.details.contains("No prior rule snapshot"), "older reports do not invent a baseline")
         check(run.isEnabled && report?.accounts["test"]?.examples == 5 && report?.accounts["other"]?.examples == 0, "manual analysis processes each saved account independently")
         let restoredModel = try LearningStore(store: ctx.store, settings: ctx.settings, log: ctx.log).model(for: "test")
         let usable = restoredModel.inspect(.spam).filter(\.eligible).count.formatted()
-        for _ in 0..<100 where metric("Spam.Usable rules") != usable { try await Task.sleep(for: .milliseconds(30)) }
-        check(metric("Spam.Usable rules") == usable, "usable rules reflect compacted model")
+        for _ in 0..<100 where metric("Spam.Active rules") != usable { try await Task.sleep(for: .milliseconds(30)) }
+        check(metric("Spam.Active rules") == usable, "usable rules reflect compacted model")
         check(restoredModel.inspect(.spam).first { $0.key == key }?.samples.count == 1, "full rebuild preserves the forget cutoff")
         let old = Date().addingTimeInterval(-3 * 86400)
         ctx.loop.setAutoRun(false)
         try ctx.settings.update { $0.prompts.compactDaily = true }
-        _ = try ctx.learning.compact(now: old)
+        let repeatRun = try ctx.learning.compact(now: old)
+        check(repeatRun.changes?.added == 0 && repeatRun.changes?.removed == 0 && repeatRun.changes?.modified == 0 && repeatRun.changes?.newExamples == 0, "repeat run reports zero real changes")
+        open(2)
+        open(3)
+        let oldStamp = old.formatted(date: .abbreviated, time: .shortened)
+        check(metric("learning.compactionStatus")?.contains(oldStamp) == true, "Agents shows previous saved compaction on reopen")
         ctx.loop.scheduleTimer()
         try await Task.sleep(for: .milliseconds(150))
         let paused = try ctx.learning.lastCompaction()
@@ -445,12 +476,23 @@ struct SettingsFlows {
             check(false, "automatic compaction blocked when timer off")
         } catch is CancellationError { check(true, "automatic compaction blocked when timer off") }
         ctx.loop.setAutoRun(true)
-        for _ in 0..<100 {
-            if try ctx.learning.lastCompaction()?.date != old { break }
+        for _ in 0..<150 {
+            if try ctx.learning.lastCompaction()?.lastSkipped != nil { break }
             try await Task.sleep(for: .milliseconds(30))
         }
-        let resumed = try ctx.learning.lastCompaction()
-        check((resumed?.date ?? old) > old, "timer on resumes overdue automatic compaction")
+        let skipped = try ctx.learning.lastCompaction()
+        check(skipped?.date == old && skipped?.lastSkipped != nil, "timer skips unchanged feedback and keeps last rebuild date")
+        for _ in 0..<50 where metric("learning.compactionStatus")?.contains("rebuild skipped") != true {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        check(metric("learning.compactionStatus")?.contains("rebuild skipped") == true, "automatic skip refreshes open pane")
+        try ctx.learning.addExample(kind: "spam", from: MailMessage(accountID: "test", uid: 800, subject: "Novel promotion", sender: "shop@example.net"), source: "user-move")
+        let updated = try ctx.learning.compact(automatic: true)
+        check(updated.lastSkipped == nil && updated.changes?.newExamples == 1 && (updated.changes?.added ?? 0) > 0, "new feedback triggers rebuild and identity changes")
+        for _ in 0..<50 where metric("learning.compactionStatus")?.contains("1 new example") != true {
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        check(metric("learning.compactionStatus")?.contains("1 new example") == true, "automatic compaction refreshes the open Agents pane")
         try ctx.settings.update { $0.prompts.compactDaily = false }
         ctx.loop.scheduleTimer()
         do {
@@ -519,10 +561,10 @@ struct SettingsFlows {
         precondition(!button.armed && !ctx.settings.settings.llm.autoRun && ctx.loop.forcedStop, "second click must stop")
         print("PASS real toolbar click, outside cancellation, rearm and immediate stop")
         try await Task.sleep(for: .milliseconds(1100))
-        let status = controller.view.subviews.compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "runActivity" }!
+        let status = controller.mailContent.subviews.compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "runActivity" }!
         precondition(!status.isHidden && status.title.contains("Today · 0 emails") && status.frame.width > 100)
-        let folder = controller.view.subviews.first { $0.identifier?.rawValue == "folderStatus" }!
-        let lessons = controller.view.subviews.compactMap { $0 as? NSButton }.first { $0.title.hasPrefix("Learning") }!
+        let folder = controller.mailContent.subviews.first { $0.identifier?.rawValue == "folderStatus" }!
+        let lessons = controller.mailContent.subviews.compactMap { $0 as? NSButton }.first { $0.title.hasPrefix("Learning") }!
         let grey = folder as! NSTextField
         let original = (grey.stringValue, status.title, lessons.title)
         func layoutBar(_ width: CGFloat) -> CGFloat {

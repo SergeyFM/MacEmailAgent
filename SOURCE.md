@@ -22,6 +22,6 @@ See [development history](STATUS.md) for the model changes, recovered Hermes mil
 
 ## Maintenance
 
-Keep [SPEC.md](SPEC.md) current, [STATUS.md](STATUS.md) accurate and real data out of source control. Build and verify with [tests/README.md](tests/README.md). Regenerate README.html with `uv run --with markdown python tools/readme_html.py`. Run `bash tests/guide.sh` to capture both synthetic mailbox views and the model and agent settings. Check the images before publishing. Keep old screenshots, machine notes, local profiles and run outputs out of Git.
+Keep [SPEC.md](SPEC.md) current, [STATUS.md](STATUS.md) accurate and real data out of source control. Build and verify with [tests/README.md](tests/README.md). Regenerate README.html with `uv run --with markdown python tools/readme_html.py`. Run `bash tests/guide.sh` to capture both synthetic mailbox views and four settings pages. Run `swift tools/guide_graphics.swift` to refresh both generated graphics, then regenerate the offline HTML. Check the images before publishing. Keep old screenshots, machine notes, local profiles and run outputs out of Git.
 
 For a privacy-preserving local release, run `SIGNING_ID=- ./build.sh`, regenerate the HTML guide and run `python3 tools/release.py`. The app uses the bundle identifier `org.macemailagent.desktop`. macOS may request permissions again. Application Support remains at the same location.

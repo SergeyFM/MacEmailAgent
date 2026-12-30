@@ -120,6 +120,37 @@ enum Smoke {
         let probe = ctx.settings.settings
         let available = try await SetupDiscovery.models(probe.llm.activeProfile)
         check("server model list", available.contains("mock-model"))
+        if probe.llm.activeModel == "mock-model" {
+            var profile = probe.llm.activeProfile
+            profile.allowedModelIDs = ["cold", "embedding", "other", "warm"]
+            let sample = [LLMMessage(role: "user", content: "Reply OK")]
+            let fixed = try await ctx.llm.complete(messages: sample, profile: profile)
+            check("unchecked reuse always requests default", fixed.requestedModel == "mock-model")
+            profile.preferLoadedModel = true
+            let warm = try await ctx.llm.complete(messages: sample, profile: profile)
+            check("most recent allowed loaded chat model", warm.requestedModel == "warm")
+            profile.reasoningByModel = ["warm": "medium", "mock-model": "low"]
+            let reasoningProbe = [LLMMessage(role: "user", content: "reasoning selection probe")]
+            let selected = try await ctx.llm.complete(messages: reasoningProbe, profile: profile)
+            check("selected alternative uses its own reasoning", selected.text == "warm medium True")
+            let limited = try await ctx.loop.runLLMTurn(messages: [LLMMessage(role: "user", content: "batch limit probe")],
+                                                       toolNames: ["list_messages"], accountID: acc, budget: 1)
+            check("chat tool budget caps a single batch", limited.toolCallsMade == ["list_messages"])
+            profile.apiKey = "denied-status"
+            let denied = try await ctx.llm.complete(messages: sample, profile: profile)
+            check("protected status explains fallback", denied.requestedModel == "mock-model" && denied.selectionWarning?.contains("API key") == true)
+            profile.apiKey = ""
+            let loadedDefault = Data(#"{"models":[{"id":"warm","loaded":true,"last_access":2},{"id":"mock-model","loaded":true,"last_access":3}]}"#.utf8)
+            check("loaded default competes with checked alternatives", LLMClient.selectModel(profile, status: loadedDefault) == "mock-model")
+            profile.allowedModelIDs = ["cold", "embedding"]
+            let cold = try await ctx.llm.complete(messages: sample, profile: profile)
+            let defaultEffort = try await ctx.llm.complete(messages: reasoningProbe, profile: profile)
+            check("fallback uses default reasoning", defaultEffort.text == "mock-model low True")
+            check("unavailable alternatives fall back to default", cold.requestedModel == "mock-model")
+            check("invalid status preserves default", LLMClient.selectModel(profile, status: Data()) == profile.model)
+            let legacy = try JSONDecoder().decode(LLMProfile.self, from: Data(#"{"id":"one","name":"old","baseURL":"http://localhost/v1","model":"old","apiKey":""}"#.utf8))
+            check("existing profiles retain fixed model", !legacy.preferLoadedModel && legacy.allowedModelIDs.isEmpty)
+        }
         check("reject nonlocal model endpoint", !SetupDiscovery.local(URL(string: "https://example.org/v1")!))
         check("reject lookalike Telegram address", !SetupDiscovery.validTelegramBase("https://api.telegram.org.example.org"))
         let (bot, chats) = try await SetupDiscovery.telegram("mocktoken", base: probe.notifications.telegramBaseURL)
@@ -268,6 +299,13 @@ enum Smoke {
         check("daily report delivered (telegram)", tgText.contains("daily report"))
         let savedReport = try ctx.store.chatHistory(limit: 1).last
         check("report mirrored in chat with details", savedReport?.role == "report" && savedReport?.content.contains("New mail still in Inbox") == true && savedReport?.content.contains("#") == true)
+        check("first report marks tracking start", DailyReport.intervalLabel(from: nil, to: Date()).contains("Since tracking began"))
+        let anchor = Date()
+        check("normal daily window", DailyReport.intervalLabel(from: anchor, to: anchor.addingTimeInterval(86400)).contains("Last 24h"))
+        check("extended report window", DailyReport.intervalLabel(from: anchor, to: anchor.addingTimeInterval(27 * 3600)).contains("Last 27h"))
+        check("help lists timeframes", AgentChat.help.contains("/report") && AgentChat.help.contains("/week") && AgentChat.help.contains("00:00") && !AgentChat.help.contains("/new") && !AgentChat.help.contains("/brief"))
+        let preview = try await ctx.reports.run(preview: true)
+        check("preview repeats delivered details", preview.split(separator: "\n").dropFirst(2).elementsEqual((savedReport?.content ?? "").split(separator: "\n").dropFirst(2)))
         check("report clears delivered IDs", try ctx.store.db.int("SELECT count(*) FROM meta WHERE key LIKE 'arrival.%'") == 0)
         check("report counters reset", ctx.store.counter("new_messages") == 0)
         check("report.lastPeriod marked", (try ctx.store.meta("report.lastPeriod")) != nil)
@@ -312,6 +350,12 @@ enum Smoke {
         try ctx.settings.update { $0.notifications.telegramBaseURL = "http://127.0.0.1:1" }
         try ctx.store.bumpCounter("new_messages", by: 2)
         let expected = ctx.store.counter("new_messages")
+        let lastBatch = try ctx.store.meta("report.batch")
+        let priorArrivals = savedReport?.content.components(separatedBy: "New arrivals: ").last?.prefix(while: { $0.isNumber }) ?? ""
+        let extended = await ctx.chat.submit("/report", in: ctx)
+        check("report command adds pending arrivals without consuming them",
+              try extended.contains("New arrivals: \((Int(priorArrivals) ?? -1) + expected) ·") &&
+              ctx.store.counter("new_messages") == expected && ctx.store.meta("report.batch") == lastBatch)
         try ctx.store.setMeta("report.lastPeriod", "previous")
         do {
             try await ctx.reports.run(force: true)
@@ -320,7 +364,8 @@ enum Smoke {
             check("failed report retains counts and period", try ctx.store.meta("report.lastPeriod") == "previous" && ctx.store.counter("new_messages") == expected)
         }
         try ctx.settings.update { $0.notifications = oldNotifications }
-        try await ctx.reports.run(force: true)
+        let retryReport = try await ctx.reports.run(force: true)
+        check("retry identifies previous successful report time", retryReport.contains("Last ") && retryReport.contains(" local"))
         check("successful report clears retained counts", ctx.store.counter("new_messages") == 0)
         var a = MailMessage(accountID: "scope", uid: 12, mailbox: "INBOX")
         try ctx.store.upsertMessage(a)
@@ -1106,8 +1151,12 @@ enum Smoke {
             try ctx.store.setMailbox(accountID: "dayProbe", uid: 2, from: "INBOX", mailbox: "Junk")
             let movedCounts = try ctx.store.dailyCounts(day: day, spamFolders: boxes)
             check("today total survives a Spam move", movedCounts["dayProbe"]?.summary == "Today · 3 emails · 1 Inbox · 2 Spam")
-            let latest = await ctx.chat.submit("/brief", in: ctx)
-            check("briefing distinguishes cached mail", latest.contains("Latest cached Inbox") && latest.contains("Spam") && latest.contains("#"))
+            var spamSample = MailMessage(accountID: acc, uid: 1, mailbox: "Junk", subject: "Flash\n sale", snippet: "Limited offer today only")
+            check("weekly Spam shows just ID and single-line title", AgentChat.spamTitle(spamSample, filters: ctx.guardrails) == "#\(spamSample.shortHex) Flash sale")
+            spamSample.subject = " "
+            check("untitled weekly Spam uses two words", AgentChat.spamTitle(spamSample, filters: ctx.guardrails) == "#\(spamSample.shortHex) Limited offer")
+            let latest = await ctx.chat.submit("/week", in: ctx)
+            check("briefing distinguishes cached mail", latest.contains("From 00:00") && latest.contains("Latest cached Inbox") && latest.contains("Spam") && latest.contains("#"))
             if var test = try ctx.store.messages(accountID: acc, mailbox: "INBOX").first(where: { $0.subject == "Planning" }) {
                 let direct = await ctx.chat.submit("what is \(test.shortHex) about?", in: ctx)
                 check("direct ID summary has local date and content", direct.contains(test.localMailDate) && direct.contains("Friday"))
@@ -1248,6 +1297,20 @@ enum Smoke {
         probe.sender = sender
         try ctx.learning.setRule(.init(disabled: true), account: account, axis: .spam, key: "sender " + sender)
         check("disabling a sender suppresses the comparison", try ctx.loop.classificationPrompt(probe).comparison.isEmpty, "")
+        if ctx.settings.settings.llm.activeModel == "mock-model" {
+            let previous = try ctx.store.meta("learning.compaction.v1")
+            var test = ctx.settings.settings
+            test.accounts = [AccountSettings(id: "quality-test", host: "localhost")]
+            test.prompts.learnSpam = true
+            test.prompts.learnStars = true
+            let quality = LearningStore(store: ctx.store, settings: SettingsStore(probe: test), log: ctx.log)
+            for i in 1...20 {
+                let item = MailMessage(accountID: "quality-test", uid: i, mailbox: "INBOX", subject: "Example \(i)", sender: "demo@example.org")
+                try quality.addExample(kind: ["spam","not_spam","important","not_important"][i % 4], from: item, source: "user-move")
+            }
+            let evaluation = try await quality.evaluate(using: ctx.loop)
+            check("optional evaluation scores each axis without replacing the live plan", try evaluation.contains("Spam ·") && evaluation.contains("Attention ·") && evaluation.contains("/2") && ctx.store.meta("learning.compaction.v1") == previous, "")
+        }
         try checkCompaction(check)
     }
 
@@ -1271,6 +1334,11 @@ enum Smoke {
         }
         let date = Date()
         let plan = try AdaptiveLearning.compact(rows, rules: [:], date: date)
+        let trial = try LearningStore.trial(rows, controls: [:], limit: 1)
+        let hidden = Set(rows.filter { $0.subject == "Today agenda" }.map(\.id))
+        check("held out duplicates excluded from uncompacted and compacted learning", trial?.test.count == 1 && [trial!.before, trial!.after].allSatisfy { model in model.inspect(.stars).allSatisfy { hidden.isDisjoint(with: $0.samples) } }, "")
+        let tiny = try AdaptiveLearning.compact(rows, rules: [:], date: date, capacity: 1)
+        check("capacity exclusions tracked separately from overlapping rules", (tiny.excludedByLimit?["Stars"] ?? 0) > 0, "")
         let probe = MailMessage(accountID: "test", uid: 700, subject: "Project budget review", sender: "new@example.org")
         let rebuilt = AdaptiveLearning(samples: rows, plan: plan)
         check("full compaction uses older feedback and merges subject variants",

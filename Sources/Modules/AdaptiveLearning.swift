@@ -39,6 +39,7 @@ struct AdaptiveLearning {
         let date: Date
         var keys: [String: Set<String>] = [:]
         var purposeMatching: Bool?
+        var excludedByLimit: [String: Int]?
         var merged = 0
         var count: Int { keys.values.reduce(0) { $0 + $1.count } }
     }
@@ -49,7 +50,7 @@ struct AdaptiveLearning {
         var forgottenThrough: Int64 = 0
     }
 
-    struct Pattern {
+    struct Pattern: Encodable {
         let key: String
         let rule: Rule
         let confidence: Double
@@ -231,6 +232,27 @@ struct AdaptiveLearning {
         }
     }
 
+    /// One stable, self-contained record per usable rule. Persist digests only.
+    func activeRecords() throws -> [(String, String, Data)] {
+        struct Record: Encodable {
+            let rule: Pattern
+            let evidence: [String]
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var records = [(String, String, Data)]()
+        for axis in Axis.allCases {
+            for rule in inspect(axis) where rule.eligible {
+                let evidence = rule.comparesPurposes ? rule.samples.compactMap { id -> String? in
+                    guard let ref = references[id] else { return nil }
+                    return "\(ref.spam) \(ref.explicit) \(ref.text)"
+                } : []
+                records.append((axis.rawValue, rule.key, try encoder.encode(Record(rule: rule, evidence: evidence))))
+            }
+        }
+        return records
+    }
+
     /// Keep disputed evidence inspectable even when it did not earn a slot.
     func conflicts(_ axis: Axis, history: [ExampleRow]) -> [Pattern] {
         let active = Set(inspect(axis).map(\.key))
@@ -244,11 +266,12 @@ struct AdaptiveLearning {
 
     /// Collapse narrower patterns only when a broader, unanimous pattern
     /// covers their evidence with the same verdict. Keep competing evidence.
-    static func compact(_ samples: [ExampleRow], rules: Rules, date: Date) throws -> Plan {
+    static func compact(_ samples: [ExampleRow], rules: Rules, date: Date, capacity: Int = 128) throws -> Plan {
         let model = AdaptiveLearning(samples: samples, rules: rules, analyzing: true)
         let subjects = Dictionary(uniqueKeysWithValues: samples.map { ($0.id, $0.subject.lowercased()) })
         var plan = Plan(through: samples.map(\.id).max() ?? 0, examples: samples.count, date: date)
         plan.purposeMatching = true
+        plan.excludedByLimit = [:]
         for axis in Axis.allCases {
             try Task.checkCancellation()
             var candidates = model.inspect(axis).filter { item in
@@ -278,7 +301,10 @@ struct AdaptiveLearning {
                     plan.merged += 1
                     continue
                 }
-                guard selected.count < 128 else { continue }
+                guard selected.count < capacity else {
+                    plan.excludedByLimit?[axis.rawValue, default: 0] += 1
+                    continue
+                }
                 selected.insert(item.key)
                 if !item.conflict && item.samples.count >= 2 {
                     for id in ids { covered[id, default: []].append(groups.count) }
@@ -288,6 +314,23 @@ struct AdaptiveLearning {
             plan.keys[axis.rawValue] = selected
         }
         return plan
+    }
+
+    /// The matching part of the actual classification prompt. Compaction
+    /// replays it locally against the same examples on both sides.
+    func promptEvidence(for message: MailMessage, preferences: PromptSettings, limit: Int,
+                        filters: Guardrails, only: Axis? = nil) -> (text: String, comparison: String?, used: Int) {
+        var lines = [String]()
+        var pair: String?
+        if only != .stars && preferences.learnSpam {
+            let spam = evidence(.spam, matching: message, limit: limit)
+            lines += spam.lines
+            pair = spam.comparison
+        }
+        if only != .spam && preferences.learnStars {
+            lines += patterns(.stars, matching: message, limit: limit)
+        }
+        return (filters.apply(lines.joined(separator: "\n")).text, pair, lines.count)
     }
 
     func patterns(_ axis: Axis, matching message: MailMessage? = nil, limit: Int) -> [String] {

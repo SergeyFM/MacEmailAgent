@@ -39,9 +39,25 @@ enum SetupDiscovery {
         }
         let json = try await read(url.appendingPathComponent("models"), key: profile.apiKey)
         let rows = json["data"] as? [[String: Any]] ?? []
-        let ids = Set(rows.compactMap { $0["id"] as? String }.filter { !$0.isEmpty })
+        let ids = Set(rows.compactMap { row -> String? in
+            if let type = row["model_type"] as? String,
+               ["audio_tts", "audio_stt", "embedding", "reranker", "markitdown"].contains(type) { return nil }
+            return row["id"] as? String
+        }.filter { !$0.isEmpty })
         guard !ids.isEmpty else { throw Problem("No models found. Load a model on the server or enter its ID manually.") }
         return ids.sorted()
+    }
+
+    static func reasoningLevels(_ profile: LLMProfile) async -> [String: [String]] {
+        guard let base = URL(string: profile.baseURL), local(base),
+              let json = try? await read(base.appendingPathComponent("models/status"), key: profile.apiKey),
+              let rows = json["models"] as? [[String: Any]] else { return [:] }
+        var result = [String: [String]]()
+        for row in rows {
+            guard let id = row["id"] as? String, let levels = row["reasoning_levels"] as? [String] else { continue }
+            result[id] = levels
+        }
+        return result
     }
 
     static func validTelegramBase(_ base: String) -> Bool {

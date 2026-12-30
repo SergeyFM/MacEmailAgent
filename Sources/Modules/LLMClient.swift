@@ -11,6 +11,8 @@ struct LLMToolCall {
 }
 
 struct LLMResponse {
+    var requestedModel = ""
+    var selectionWarning: String?
     var text: String = ""
     var toolCalls: [LLMToolCall] = []
     var latencySeconds: Double = 0
@@ -88,50 +90,8 @@ final class LLMClient: @unchecked Sendable {
     }
 
     /// One chat-completions call. Blocks other callers until done (semaphore).
-    func complete(messages: [LLMMessage], tools: [LLMToolSpec] = [],
-                  temperature: Double = 0.2, timeoutSeconds: Int? = nil, profile: LLMProfile? = nil,
-                  jsonVerdict: Bool = false) async throws -> LLMResponse {
-        let s = profile ?? settings.settings.llm.activeProfile
-        // Serial gate. semaphore.wait() is unavailable from async contexts,
-        // so block on a side thread — the agent loop is serial anyway.
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            DispatchQueue.global().async {
-                self.semaphore.wait()
-                cont.resume()
-            }
-        }
-        defer { semaphore.signal() }
-        try Task.checkCancellation()
-        requestCount += 1
-        let n = requestCount
-
-        var body: [String: Any] = [
-            "model": s.model,
-            "messages": messages.map { $0.encode() },
-            "stream": false,
-            "chat_template_kwargs": ["enable_thinking": false],
-            "temperature": temperature,
-        ]
-        if jsonVerdict {
-            body["response_format"] = ["type": "json_object"]
-            body["max_tokens"] = 256
-        }
-        if !tools.isEmpty { body["tools"] = tools.map { $0.encode() } }
-
-        guard let url = URL(string: s.baseURL.hasSuffix("/") ? s.baseURL + "chat/completions" : s.baseURL + "/chat/completions") else {
-            throw LLMError.badURL(s.baseURL)
-        }
-        guard SetupDiscovery.local(url) else { throw LLMError.badURL("Local model required") }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if !s.apiKey.isEmpty { request.setValue("Bearer \(s.apiKey)", forHTTPHeaderField: "Authorization") }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        request.timeoutInterval = TimeInterval(timeoutSeconds ?? settings.settings.llm.requestTimeoutSeconds)
-
-        log.append(category: "llm", message: "llm request #\(n) → \(url) model=\(s.model) tools=\(tools.count) messages=\(messages.count)")
-        let started = Date()
-        let (data, response) = try await withTaskCancellationHandler {
+    private func send(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<(Data, URLResponse), Error>) in
                 let task = session.dataTask(with: request) { data, response, error in
                     self.currentTask = nil
@@ -148,6 +108,105 @@ final class LLMClient: @unchecked Sendable {
         } onCancel: {
             self.currentTask?.cancel()
         }
+    }
+
+    private struct Status: Decodable {
+        struct Model: Decodable {
+            let id: String
+            let loaded: Bool?
+            let is_loading: Bool?
+            let model_type: String?
+            let last_access: Double?
+        }
+        let models: [Model]
+    }
+
+    static func selectModel(_ profile: LLMProfile, status: Data) -> String {
+        guard profile.preferLoadedModel,
+              let rows = try? JSONDecoder().decode(Status.self, from: status).models else { return profile.model }
+        let allowed = Set(profile.allowedModelIDs + [profile.model])
+        let matches = rows.filter {
+            $0.loaded == true && $0.is_loading != true && !$0.id.isEmpty && allowed.contains($0.id)
+                && [nil, "llm", "vlm"].contains($0.model_type)
+        }
+        return matches.max {
+            let a = $0.last_access ?? 0, b = $1.last_access ?? 0
+            return a == b ? $0.id != profile.model && $1.id == profile.model : a < b
+        }?.id ?? profile.model
+    }
+
+    private func resolveModel(_ profile: LLMProfile) async throws -> (id: String, warning: String?) {
+        guard profile.preferLoadedModel, profile.allowedModelIDs.contains(where: { $0 != profile.model }),
+              let base = URL(string: profile.baseURL), SetupDiscovery.local(base) else { return (profile.model, nil) }
+        let url = base.appendingPathComponent("models/status")
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+        if !profile.apiKey.isEmpty { request.setValue("Bearer " + profile.apiKey, forHTTPHeaderField: "Authorization") }
+        do {
+            let (data, response) = try await send(request)
+            let code = (response as? HTTPURLResponse)?.statusCode
+            if code == 401 || code == 403 {
+                return (profile.model, "Loaded model status requires a valid API key. Using default.")
+            }
+            guard code == 200 else { return (profile.model, "Model status unavailable. Using default.") }
+            return (Self.selectModel(profile, status: data), nil)
+        } catch {
+            if Task.isCancelled || (error as? URLError)?.code == .cancelled { throw CancellationError() }
+            return (profile.model, "Model status unavailable. Using default.")
+        }
+    }
+
+    func complete(messages: [LLMMessage], tools: [LLMToolSpec] = [],
+                  temperature: Double = 0.2, timeoutSeconds: Int? = nil, profile: LLMProfile? = nil,
+                  jsonVerdict: Bool = false) async throws -> LLMResponse {
+        var s = profile ?? settings.settings.llm.activeProfile
+        // Serial gate. semaphore.wait() is unavailable from async contexts,
+        // so block on a side thread — the agent loop is serial anyway.
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async {
+                self.semaphore.wait()
+                cont.resume()
+            }
+        }
+        defer { semaphore.signal() }
+        try Task.checkCancellation()
+        let selection = try await resolveModel(s)
+        s.model = selection.id
+        if let warning = selection.warning { log.append(category: "llm", message: warning) }
+        try Task.checkCancellation()
+        requestCount += 1
+        let n = requestCount
+
+        var body: [String: Any] = [
+            "model": s.model,
+            "messages": messages.map { $0.encode() },
+            "stream": false,
+            "temperature": temperature,
+        ]
+        let effort = s.reasoningByModel[s.model] ?? "off"
+        if effort != "auto" {
+            body["chat_template_kwargs"] = ["enable_thinking": effort != "off"]
+            if !["on", "off"].contains(effort) { body["reasoning_effort"] = effort }
+        }
+        if jsonVerdict {
+            body["response_format"] = ["type": "json_object"]
+            body["max_tokens"] = effort == "off" ? 256 : 8192
+        }
+        if !tools.isEmpty { body["tools"] = tools.map { $0.encode() } }
+
+        guard let url = URL(string: s.baseURL.hasSuffix("/") ? s.baseURL + "chat/completions" : s.baseURL + "/chat/completions") else {
+            throw LLMError.badURL(s.baseURL)
+        }
+        guard SetupDiscovery.local(url) else { throw LLMError.badURL("Local model required") }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !s.apiKey.isEmpty { request.setValue("Bearer \(s.apiKey)", forHTTPHeaderField: "Authorization") }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.timeoutInterval = TimeInterval(timeoutSeconds ?? settings.settings.llm.requestTimeoutSeconds)
+
+        log.append(category: "llm", message: "llm request #\(n) → \(url) model=\(s.model) tools=\(tools.count) messages=\(messages.count)")
+        let started = Date()
+        let (data, response) = try await send(request)
         let latency = Date().timeIntervalSince(started)
 
         guard let http = response as? HTTPURLResponse else { throw LLMError.badResponse("no HTTP response") }
@@ -158,7 +217,7 @@ final class LLMClient: @unchecked Sendable {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw LLMError.badResponse("not JSON")
         }
-        var result = LLMResponse(latencySeconds: latency)
+        var result = LLMResponse(requestedModel: s.model, selectionWarning: selection.warning, latencySeconds: latency)
         if let usage = json["usage"] as? [String: Any] {
             result.tokensIn = usage["prompt_tokens"] as? Int
             result.tokensOut = usage["completion_tokens"] as? Int

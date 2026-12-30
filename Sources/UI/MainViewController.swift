@@ -4,8 +4,8 @@
 // column; right-click offers Move to/out of spam (once)/(learn) for the whole
 // selection, flag toggles and re-process. The middle column stacks a collapsible
 // agent-chat panel (X to close, movable separator). Settings replaces the whole
-// window as an opaque pane. Toolbar carries Run now / red forced stop / graceful
-// stop / Chat / Log / Settings with the spec's key equivalents and hover
+// window as an opaque pane. Toolbar carries Run now / red forced stop / timer
+// switch / Chat / Log / Settings with the spec's key equivalents and hover
 // tooltips. A status line at the bottom reports counts, queue and agent state.
 // Column dividers are drag-free: minimums only, initial positions via
 // setPosition (equality constraints used to fight the drag).
@@ -512,6 +512,9 @@ final class MainViewController: NSViewController {
     private var logPanel: LogPanelView?
     private var chatVisible = false
     private var logVisible = false
+    // A covered AppKit view may still supply window-level tooltips. Keep the
+    // inactive pane off-window, retaining its controls and selection for return.
+    private(set) var mailContent = NSView()
     private var settingsPane: SettingsPaneController?
     private var dividersPlaced = false
     private var middleDumped = false
@@ -587,7 +590,7 @@ final class MainViewController: NSViewController {
 
     override func loadView() {
         unified = ctx.settings.settings.uiLayout.unifiedMailboxes
-        let root = NSView()
+        let root = mailContent
         let split = NSSplitView()
         split.isVertical = true
         split.dividerStyle = .thin
@@ -1073,7 +1076,10 @@ final class MainViewController: NSViewController {
         // otherwise the window collapses to the constraint minimums.
         root.frame = NSRect(x: 0, y: 0, width: 1250, height: 780)
         relayoutMiddlePanels()
-        self.view = root
+        let host = NSView(frame: root.frame)
+        root.autoresizingMask = [.width, .height]
+        host.addSubview(root)
+        self.view = host
     }
 
     override func viewWillLayout() {
@@ -1102,6 +1108,7 @@ final class MainViewController: NSViewController {
 
     override func viewDidLayout() {
         super.viewDidLayout()
+        guard mailContent.superview != nil else { return }
         if ProcessInfo.processInfo.environment["MEA_DBG_TOOLBAR"] != nil,
            !dbgToolbarFrames, let tb = view.window?.toolbar,
            tb.items.count > 0 {
@@ -2758,7 +2765,7 @@ final class MainViewController: NSViewController {
         syncTimerUI(false)
         updateStatus()
     }
-    /// Gray button — graceful stop: finishes the current task first.
+    /// Menu action — graceful stop: finishes the current task first.
     @objc func finishStopAction() { finishMoves = true; ctx.loop.requestStop(immediate: false); syncTimerUI(false) }
     @objc private func timerSwitchAction(_ on: Bool) {
         ctx.loop.setAutoRun(on)
@@ -3055,38 +3062,40 @@ final class MainViewController: NSViewController {
 
     // MARK: Settings pane (replaces the whole window, UI rework 2026-12-14)
 
+    private func displayPane(_ pane: NSView) {
+        view.window?.makeFirstResponder(nil)
+        view.subviews.forEach { $0.removeFromSuperview() }
+        pane.frame = view.bounds
+        pane.autoresizingMask = [.width, .height]
+        view.addSubview(pane)
+        view.needsLayout = true
+    }
+
     func showSettingsPane() {
-        guard settingsPane?.view.isHidden != false else { return }
-        if settingsPane == nil {
-            let pane = SettingsPaneController(ctx: ctx)
+        guard settingsPane?.view.superview == nil else { return }
+        let pane: SettingsPaneController
+        if let existing = settingsPane {
+            pane = existing
+            pane.reloadDraft()
+        } else {
+            pane = SettingsPaneController(ctx: ctx)
             pane.onInspect = { [weak self] agent in self?.showInspector(agent: agent) }
             pane.onClose = { [weak self] in self?.closeSettingsPane() }
             settingsPane = pane
-            let pv = pane.view
-            pv.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(pv)
-            NSLayoutConstraint.activate([
-                pv.topAnchor.constraint(equalTo: view.topAnchor),
-                pv.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-                pv.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-                pv.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            ])
-            pv.isHidden = true
         }
-        settingsPane?.reloadDraft()
-        settingsPane?.view.isHidden = false
         view.window?.toolbar?.isVisible = false
+        displayPane(pane.view)
         ctx.log.append(category: "settings", message: "settings pane opened")
     }
 
     func canQuitWithSettings() -> Bool {
-        guard let settingsPane, !settingsPane.view.isHidden else { return true }
+        guard let settingsPane, settingsPane.view.superview != nil else { return true }
         return settingsPane.confirmLeaving()
     }
 
     private func closeSettingsPane() {
-        settingsPane?.view.isHidden = true
         view.window?.toolbar?.isVisible = true
+        displayPane(mailContent)
         refreshAll()
     }
 
@@ -3779,7 +3788,6 @@ extension MainViewController: NSToolbarDelegate {
         static let receiveNow = NSToolbarItem.Identifier("receiveNow")
         static let runNow = NSToolbarItem.Identifier("runNow")
         static let stop = NSToolbarItem.Identifier("stop")
-        static let finishStop = NSToolbarItem.Identifier("finishStop")
         static let timerSwitch = NSToolbarItem.Identifier("timerSwitch")
         static let chat = NSToolbarItem.Identifier("chat")
         static let log = NSToolbarItem.Identifier("log")
@@ -3787,7 +3795,7 @@ extension MainViewController: NSToolbarDelegate {
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [TI.count, TI.search, .flexibleSpace, TI.receiveNow, TI.runNow, TI.stop, TI.finishStop,
+        [TI.count, TI.search, .flexibleSpace, TI.receiveNow, TI.runNow, TI.stop,
          TI.timerSwitch, .flexibleSpace, TI.chat, TI.log, TI.settings]
     }
 
@@ -3885,9 +3893,6 @@ extension MainViewController: NSToolbarDelegate {
             item.view = button
             if flag { guardedStop = button }
             return item
-        case TI.finishStop:
-            return make(id, symbol: "stop.fill", label: "Finish & stop (graceful)",
-                        key: ".", mods: [.command, .option], action: #selector(finishStopAction), tint: .systemGray)
         case TI.timerSwitch:
             let item = NSToolbarItem(itemIdentifier: id)
             item.label = "Timer"

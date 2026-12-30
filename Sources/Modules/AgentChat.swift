@@ -104,10 +104,11 @@ actor AgentChat {
     }
 
     static let help = """
-    /today — sync and list today’s Inbox and Spam by local message date
-    /brief — summarize the last seven days by Inbox and Spam
+    All times local. Daily reports cover the time since the previous delivery (normally 24h).
+    /today — Inbox and Spam dated from 00:00 today
+    /report — last delivered report extended to now (e.g. 24h + 3h = 27h). Does not reset counts.
+    /week — Inbox summaries and Spam titles from 00:00 seven calendar days ago through now
     EC1, #EC1 or /EC1 — summarize one email
-    /new — latest cached Inbox mail and pending counts
     /mailboxes — accounts, folders and counts
     /status — agent and timer
     /check — sync only
@@ -148,7 +149,7 @@ actor AgentChat {
     private func todayListing(_ ctx: AppContext, accounts: [AccountSettings], day: DateInterval) async throws -> String {
         let sync = await ctx.loop.receiveWithResult()
         guard !sync.stopped else { return sync.summary }
-        var sections = ["Today · " + day.start.formatted(date: .complete, time: .omitted)]
+        var sections = ["Today · from 00:00 · " + day.start.formatted(date: .complete, time: .omitted)]
         if sync.busy || !sync.failures.isEmpty {
             sections.append(sync.summary + " Showing cached mail.")
         }
@@ -170,7 +171,7 @@ actor AgentChat {
     }
 
     static func wantsBriefing(_ command: String) -> Bool {
-        if command == "/brief" { return true }
+        if command == "/week" { return true }
         if command.range(of: #"^check (?:for )?(?:my |the )?(?:new|recent|latest) (?:mail|emails?|messages?) and (?:give|send|show) me (?:a |the )?(?:report|summary)$"#, options: .regularExpression) != nil { return true }
         let mail = #"(?:my |the )?(?:new|latest|recent) (?:e-?mails?|mail|messages?)"#
         let pattern = #"^(?:(?:what(?: are| is|'s)? |tell me about |summari[sz]e |give me a summary of )"# + mail + #"(?: (?:are |is )?about)?|what are my emails about)$"#
@@ -236,19 +237,37 @@ actor AgentChat {
         return display + "\n" + (answer.isEmpty ? fallback : answer)
     }
 
+    static func spamTitle(_ message: MailMessage, filters: Guardrails) -> String {
+        let subject = filters.apply(message.subject).text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        let title: String
+        if subject.isEmpty {
+            let words = filters.apply(message.snippet).text.split(whereSeparator: { $0.isWhitespace }).prefix(2)
+            title = words.isEmpty ? "(No subject)" : words.joined(separator: " ")
+        } else {
+            title = subject.count > 100 ? String(subject.prefix(99)) + "…" : subject
+        }
+        return "#\(message.shortHex) \(title)"
+    }
+
     private func briefing(_ ctx: AppContext, accounts: [AccountSettings]) async throws -> String {
         let sync = await ctx.loop.receiveWithResult()
         guard !sync.stopped else { return sync.summary }
         let limit = ctx.settings.settings.prompts.briefingSize
-        let cutoff = Calendar.current.date(byAdding: .day, value: -7, to: Date())!
-        var sections = [sync.summary + "\nLast 7 days · up to \(limit) per folder and account"]
+        let now = Date()
+        let cutoff = Calendar.current.startOfDay(for: Calendar.current.date(byAdding: .day, value: -7, to: now)!)
+        var sections = [sync.summary + "\nFrom 00:00 on \(cutoff.formatted(date: .abbreviated, time: .omitted)) through now · up to \(limit) per folder and account"]
         for account in accounts {
             let arrivals = Set(sync.inboxUIDs[account.id] ?? [])
             for inbox in [true, false] {
                 let box = inbox ? "INBOX" : ctx.sync.spamMailbox(accountID: account.id)
-                let rows = try ctx.store.recentMail(accountID: account.id, mailbox: box, since: cutoff, limit: limit)
+                let rows = try ctx.store.recentMail(accountID: account.id, mailbox: box, since: cutoff, through: now, limit: limit)
                 let title = inbox ? (arrivals.isEmpty ? "Latest cached Inbox" : "New Inbox mail and recent messages") : "Spam"
                 var lines = ["\(account.id) · \(title) · \(rows.count) shown"]
+                if !inbox {
+                    lines += rows.map { Self.spamTitle($0, filters: ctx.guardrails) }
+                    sections.append(lines.joined(separator: "\n"))
+                    continue
+                }
                 for m in rows {
                     let entry = try await summary(m, in: ctx, detailed: false, fetch: !sync.busy && sync.failures.isEmpty)
                     lines.append(entry)
@@ -274,10 +293,16 @@ actor AgentChat {
         if Self.wantsToday(command), let day = Calendar.current.dateInterval(of: .day, for: Date()) {
             return try await todayListing(ctx, accounts: accounts, day: day)
         }
+        if command == "/report" {
+            let sync = await ctx.loop.receiveWithResult()
+            guard !sync.stopped else { return sync.summary }
+            let report = try await ctx.reports.run(preview: true)
+            return sync.busy || !sync.failures.isEmpty ? sync.summary + "\nCached activity\n" + report : report
+        }
         if Self.wantsBriefing(command) { return try await briefing(ctx, accounts: accounts) }
         if let id = Self.summaryID(command) {
             guard let m = try ctx.store.message(shortHex: id), accounts.contains(where: { $0.id == m.accountID }) else {
-                return "Unknown message #\(id.uppercased()). Use /new for current IDs."
+                return "Unknown message #\(id.uppercased()). Use /today for current IDs."
             }
             return try await summary(m, in: ctx, detailed: true, fetch: true)
         }
@@ -319,7 +344,7 @@ actor AgentChat {
             }.joined(separator: "\n\n")
         }
         switch command {
-        case "/new", "what's new", "whats new", "what is new", "what's new in my inbox", "what's new in my mailboxes", "any new mail", "any new emails", "show new mail", "new mail", "new emails":
+        case "what's new", "whats new", "what is new", "what's new in my inbox", "what's new in my mailboxes", "any new mail", "any new emails", "show new mail", "new mail", "new emails":
             return "Cached mail · /check to refresh\n" + (try latest())
         case "/mailboxes", "/folders", "mailboxes", "list mailboxes", "show mailboxes", "show my mailboxes", "what mailboxes do i have", "list my mailboxes", "what are my mailboxes", "tell me about my mailboxes", "list folders", "show folders":
             return try folders()
@@ -340,7 +365,7 @@ actor AgentChat {
         }
         if let (action, hex) = Self.correction(command) {
             guard let m = try ctx.store.message(shortHex: hex), accounts.contains(where: { $0.id == m.accountID }) else {
-                return "Unknown message #\(hex.uppercased()). Use /new for current IDs."
+                return "Unknown message #\(hex.uppercased()). Use /today for current IDs."
             }
             let id = "\(m.chatListing(ctx.guardrails)) · \(m.accountID)"
             switch action {

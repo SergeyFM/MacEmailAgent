@@ -1,5 +1,21 @@
 # MacEmailAgent development history
 
+## 0.42.22
+
+Published guide refresh for the changes since 0.42.9. Six demo screenshots, an annotated unified inbox and a comparison of chat time windows also ship in the offline guide.
+
+## 0.42.21
+
+Activity log shows live file size and Finder links to the log and settings. The log panel also reveals the file.
+
+## 0.42.20
+
+Switching to Settings detaches the mail pane so message tooltips cannot appear over settings controls.
+
+## 0.42.10–0.42.19
+
+Codex work between public releases clarified report windows and chat commands, removed the black toolbar stop while keeping the menu action, redesigned provider and model selection, and added learning compaction history, knowledge size, prompt token estimates and accuracy evaluation.
+
 ## 0.42.9
 
 The blue status counts today’s mail across all accounts. Click for per-account Inbox and Spam totals and recent agent decisions.

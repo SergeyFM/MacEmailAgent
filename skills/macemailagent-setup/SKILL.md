@@ -51,6 +51,7 @@ This example shows a supervised first setup. Replace the illustrative values and
 ```
 
 - Use password for an app password. For OAuth2 set authMethod to oauth2 and supply oauth2TokenURL, oauth2ClientID, oauth2RefreshToken and any required oauth2ClientSecret and oauth2Scope. Keep certificate verification enabled. Confirm distinct IMAP folder names. POP3 typically uses port 995 with TLS and stores moves and stars locally.
+- Each provider is an entry in llm.profiles. The `model` field is its default. Set `reasoningByModel` to a map of exact IDs to supported effort names, preserving other entries when replacing the map. Use low for Qwen4 Splash’s medium equivalent and medium for Qwen3.8 Splash. Set `allowedModelIDs` to additional approved chat IDs and `preferLoadedModel` to true only when requested. False always uses the default. Loaded status may require an oMLX API key even when discovery works.
 - If discovery is needed, query the selected loopback server's /models without following redirects and use the exact installed ID. Changing a server must not transfer its saved API key to another endpoint. Use a fresh profile or supply the correct apiKey explicitly.
 - Keep automation off for a supervised first review. Use llm.agentTickSeconds for the interval (10–600). The reading modes are htmlLocal, text, htmlMedia and fullWeb. The latter two load remote content. Use uiLayout.unifiedMailboxes for combined folders.
 

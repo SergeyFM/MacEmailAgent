@@ -43,7 +43,7 @@ final class LogPanelView: NSView {
         header.translatesAutoresizingMaskIntoConstraints = false
         addSubview(header)
 
-        let title = NSTextField(labelWithString: "Log")
+        let title = FinderButton(file: ctx.log.logFileURL, label: "Log")
         title.font = .boldSystemFont(ofSize: 12)
         title.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(title)
@@ -221,10 +221,7 @@ final class LogPanelView: NSView {
             levelPopup.addItems(withTitles: ["debug", "info", "warn", "error"])
         }
         table.reloadData()
-        let attrs = try? FileManager.default.attributesOfItem(atPath: ctx.log.logFileURL.path)
-        let sizeBytes = (attrs?[.size] as? Int) ?? 0
-        let sizeMB = Double(sizeBytes) / 1_048_576
-        infoLabel.stringValue = String(format: "%d shown · file %.1f MB", entries.count, sizeMB)
+        infoLabel.stringValue = "\(entries.count) shown · \(ctx.log.displaySize)"
         if autoScrollCheck.state == .on, !entries.isEmpty {
             scrollToBottom()
         }
@@ -284,5 +281,49 @@ extension LogPanelView: NSTableViewDataSource, NSTableViewDelegate {
         }()
         cell.textField?.stringValue = value
         return cell
+    }
+}
+extension LogStore {
+    var displaySize: String {
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: logFileURL.path)
+            guard let size = attributes[.size] as? NSNumber else { return "Size unavailable" }
+            return ByteCountFormatter.string(fromByteCount: size.int64Value, countStyle: .binary)
+        } catch CocoaError.fileReadNoSuchFile {
+            return "0 bytes"
+        } catch {
+            return "Size unavailable"
+        }
+    }
+}
+
+final class FinderButton: NSButton {
+    private let file: URL
+
+    init(file: URL, label: String? = nil) {
+        self.file = file
+        super.init(frame: .zero)
+        title = label ?? (file.path as NSString).abbreviatingWithTildeInPath
+        image = NSImage(systemSymbolName: "folder", accessibilityDescription: "Show in Finder")
+        imagePosition = .imageLeading
+        isBordered = false
+        alignment = .left
+        lineBreakMode = .byTruncatingMiddle
+        contentTintColor = .linkColor
+        toolTip = "Show in Finder\n" + file.path
+        setAccessibilityLabel("Show " + file.lastPathComponent + " in Finder")
+        target = self
+        action = #selector(reveal)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func reveal() {
+        let workspace = NSWorkspace.shared
+        if FileManager.default.fileExists(atPath: file.path) {
+            workspace.activateFileViewerSelecting([file])
+        } else {
+            workspace.open(file.deletingLastPathComponent())
+        }
     }
 }

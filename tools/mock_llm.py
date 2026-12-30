@@ -45,6 +45,13 @@ def decide(body):
     user = next((m.get("content") or "" for m in reversed(msgs) if m.get("role") == "user"), "")
     has_tool_result = any(m.get("role") == "tool" for m in msgs)
 
+    if user == "reasoning selection probe":
+        effort = body.get("reasoning_effort", "unset")
+        thinking = (body.get("chat_template_kwargs") or {}).get("enable_thinking")
+        return {"mode": "probe", "content": f"{body['model']} {effort} {thinking}"}
+    if user == "batch limit probe":
+        return {"mode": "probe", "tool_calls": [tool_call(str(i), "list_messages", {"mailbox": "INBOX"}) for i in range(3)]}
+
     if "Summarize this email" in sys_text and not tools and "design review on Friday" in user:
         ids = re.findall(r"^#[0-9A-F]+", user, re.M)
         return {"mode": "brief", "content": "\n".join(i + " Friday design review." for i in ids), "tool_calls": []}
@@ -87,8 +94,19 @@ def decide(body):
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path.rstrip("/").endswith("/models"):
-            body = json.dumps({"object": "list", "data": [{"id": "mock-model", "object": "model"}]}).encode()
+        if self.path.rstrip("/").endswith("/models/status"):
+            if self.headers.get("Authorization") == "Bearer denied-status":
+                self.send_error(401)
+                return
+            self.respond(json.dumps({"models": [
+                {"id": "unselected", "loaded": True, "last_access": 90},
+                {"id": "embedding", "loaded": True, "model_type": "embedding", "last_access": 80},
+                {"id": "cold", "loaded": False, "last_access": 70},
+                {"id": "warm", "loaded": True, "model_type": "llm", "last_access": 60},
+                {"id": "other", "loaded": True, "last_access": 50}
+            ]}).encode())
+        elif self.path.rstrip("/").endswith("/models"):
+            body = json.dumps({"object": "list", "data": [{"id": mid, "object": "model"} for mid in ("mock-model", "warm", "other", FIRST_MODEL)]}).encode()
             self.respond(body)
         else:
             self.send_error(404)

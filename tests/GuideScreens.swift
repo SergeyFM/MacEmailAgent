@@ -17,6 +17,8 @@ import AppKit
             $0.uiLayout.columnWidth2 = 725
             $0.readingViewMode = "htmlLocal"
             $0.llm.autoRun = false
+            $0.llm.profiles[0].preferLoadedModel = false
+            $0.llm.profiles[0].reasoningByModel = [LLMProfile.splash4: "low", LLMProfile.splash38: "medium"]
         }
         let rows = [("Mina Park","Launch checklist"),("Design team","Updated colour palette"),("Jules West","Studio keys"),("City Library","Book pickup reminder"),("Mika Chen","Revised print estimate"),("Alex Morgan","Thursday workshop"),("Studio Notes","September digest"),("Casey Lee","Proofs ready for review"),("North Books","Order confirmed"),("Facilities","New bike storage"),("Drew Gray","Agenda for Monday"),("Team Atlas","Research notes")]
         for folder in ["INBOX","Archive","Drafts","Junk","Sent","Trash"] {
@@ -69,14 +71,27 @@ import AppKit
         window.toolbar = nil
         window.title = "Settings"
         window.contentViewController = settings
-        window.setContentSize(NSSize(width:990,height:680))
+        window.setContentSize(NSSize(width:990,height:940))
         func tree(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(tree) }
         tree(settings.view).compactMap { $0 as? NSTableView }.first?.selectRowIndexes([1],byExtendingSelection:false)
         try await shot("models")
+        for i in 1...8 {
+            if i == 7 { _ = try ctx.learning.compact() }
+            let item = MailMessage(accountID: "Studio", uid: 100+i, mailbox: "INBOX", subject: "Studio issue \(i) newsletter", sender: "news@example.org")
+            try ctx.learning.addExample(kind: "spam", from: item, source: "user-move")
+        }
+        _ = try ctx.learning.compact()
         tree(settings.view).compactMap { $0 as? NSTableView }.first?.selectRowIndexes([3],byExtendingSelection:false)
         try await shot("agents")
+        window.setContentSize(NSSize(width:990,height:680))
         tree(settings.view).compactMap { $0 as? NSTableView }.first?.selectRowIndexes([4],byExtendingSelection:false)
         try await shot("reports")
+        tree(settings.view).compactMap { $0 as? NSTableView }.first?.selectRowIndexes([7],byExtendingSelection:false)
+        // Show the standard paths without touching the live profile.
+        for button in tree(settings.view).compactMap({ $0 as? FinderButton }) {
+            button.title = button.title.replacingOccurrences(of: dir.path, with: "~/Library/Application Support/MacEmailAgent")
+        }
+        try await shot("activity")
         window.orderOut(nil)
     }
 }

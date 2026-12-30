@@ -86,7 +86,43 @@ struct LLMProfile: Codable, Equatable {
     var baseURL: String = "http://127.0.0.1:1235/v1"
     var model: String = ""
     var apiKey: String = ""
+    var reasoningByModel: [String: String] = [:]
+    var preferLoadedModel = false
+    var allowedModelIDs: [String] = [] // Additional choices. The default is always eligible.
+}
 
+extension LLMProfile {
+    static let splash4 = "Qwen4-35B-A3B-OUnc-oQ6e-splash"
+    static let splash38 = "Qwen3.8-27B-U-ORtr-8bit-splash"
+    static func levels(for id: String) -> [String] {
+        switch id {
+        case splash4: return ["off", "low", "high", "xhigh"]
+        case splash38: return ["off", "low", "medium", "xhigh"]
+        default: return ["off", "low", "medium", "high"]
+        }
+    }
+
+    var selectedIDs: [String] {
+        var seen = Set<String>()
+        return ([model] + allowedModelIDs).filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    mutating func makeDefault(_ id: String) {
+        allowedModelIDs = selectedIDs.filter { $0 != id }
+        model = id
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        baseURL = try c.decode(String.self, forKey: .baseURL)
+        model = try c.decode(String.self, forKey: .model)
+        apiKey = try c.decode(String.self, forKey: .apiKey)
+        reasoningByModel = try c.decodeIfPresent([String: String].self, forKey: .reasoningByModel) ?? [:]
+        preferLoadedModel = try c.decodeIfPresent(Bool.self, forKey: .preferLoadedModel) ?? false
+        allowedModelIDs = try c.decodeIfPresent([String].self, forKey: .allowedModelIDs) ?? []
+    }
 }
 
 struct LLMSettings: Codable, Equatable {
@@ -356,8 +392,8 @@ struct AppSettings: Codable, Equatable {
         var s = AppSettings()
         s.llm.autoRun = false
         s.llm.model = "Qwen4-35B-A3B-OUnc-oQ6e-splash"
-        s.llm.profiles = [LLMProfile(name: "oMLX Qwen4 Splash", model: s.llm.model),
-                          LLMProfile(name: "oMLX Qwen3.8 Splash", model: "Qwen3.8-27B-U-ORtr-8bit-splash")]
+        s.llm.profiles = [LLMProfile(name: "Local oMLX", model: s.llm.model,
+                                     allowedModelIDs: [LLMProfile.splash38])]
         s.llm.activeProfileID = s.llm.profiles.first?.id
         return s
     }
@@ -392,7 +428,7 @@ struct AppSettings: Codable, Equatable {
         let ids = accounts.map { $0.id }
         if Set(ids).count != ids.count { issues.append("Accounts: duplicate ids.") }
         if let url = URL(string: llm.activeBaseURL), SetupDiscovery.local(url) {
-            if llm.activeModel.isEmpty { issues.append("Choose a local model.") }
+            if llm.activeModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { issues.append("Choose a default model.") }
         } else { issues.append("Use a local HTTP or HTTPS model URL on localhost or loopback.") }
         if !(10...600).contains(llm.agentTickSeconds) { issues.append("LLM: agent tick must be 10...600 seconds.") }
         if llm.maxToolSteps < 1 || llm.maxToolSteps > 50 { issues.append("LLM: max tool steps must be 1...50.") }
@@ -407,7 +443,7 @@ struct AppSettings: Codable, Equatable {
         if !(0.0...1.0).contains(c.spamThresholdLow) { issues.append("Classification: low threshold must be 0...1.") }
         if c.spamThresholdLow > c.spamThresholdHigh { issues.append("Classification: low threshold must be <= high threshold.") }
         if c.seedLimit < 1 { issues.append("Sorting & learning needs at least one message per folder.") }
-        if c.fewShotExamples < 0 || c.fewShotExamples > 10 { issues.append("Choose 0 to 10 patterns per agent.") }
+        if c.fewShotExamples < 0 || c.fewShotExamples > 10 { issues.append("Choose 0 to 10 matching patterns per email per agent.") }
         if notifications.telegramCommandsSince != nil && (notifications.telegramBotToken.isEmpty || (Int64(notifications.telegramChatID) ?? 0) <= 0) {
             issues.append("Agent chat requires a private Telegram chat with a positive numeric ID.")
         }
@@ -474,7 +510,7 @@ final class SettingsStore {
     private let lock = NSLock()
     private var snapshot: AppSettings
     var settings: AppSettings { lock.withLock { snapshot } }
-    private let path: URL
+    let path: URL
     var onChange: (() -> Void)?
 
     init(probe: AppSettings) {

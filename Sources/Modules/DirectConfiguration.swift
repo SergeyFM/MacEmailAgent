@@ -16,7 +16,9 @@ enum DirectConfiguration {
         var result = base
         for (key, value) in edits {
             guard base[key] != nil, !(value is NSNull) else { throw Invalid.changes }
-            if let nested = base[key] as? Object {
+            if key == "reasoningByModel", let levels = value as? [String: String] {
+                result[key] = levels
+            } else if let nested = base[key] as? Object {
                 guard let fields = value as? Object else { throw Invalid.changes }
                 result[key] = try merge(fields, into: nested)
             } else {

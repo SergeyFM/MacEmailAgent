@@ -44,11 +44,51 @@ final class DailyReport {
         return hour > n.dailyReportHour || (hour == n.dailyReportHour && minute >= n.dailyReportMinute)
     }
 
-    /// Count mail since the last report and preserve increments during delivery.
+    // Keep the last delivered batch separate from pending counters. A chat
+    // preview extends that batch without acknowledging any new arrivals.
+    private struct Batch: Codable {
+        var start: Date?
+        var end: Date
+        var arrivals: Int
+        var moves: Int
+        var keys: [String]
+    }
+
+    static func intervalLabel(from start: Date?, to end: Date) -> String {
+        let format = DateFormatter()
+        format.dateFormat = "d MMM HH:mm"
+        guard let start else { return "Since tracking began through " + format.string(from: end) }
+        let minutes = max(0, Int((end.timeIntervalSince(start) / 60).rounded()))
+        let duration = "\(minutes / 60)h" + (minutes % 60 == 0 ? "" : " \(minutes % 60)m")
+        return "Last \(duration) · \(format.string(from: start)) – \(format.string(from: end)) local"
+    }
+
+    private func lastBatch(_ db: DB) throws -> Batch? {
+        if let json = try db.string("SELECT value FROM meta WHERE key='report.batch'") {
+            return try JSONDecoder().decode(Batch.self, from: Data(json.utf8))
+        }
+        // Upgrade from reports saved only as chat entries.
+        let rows = try db.stmt("SELECT created_at,content FROM chat_messages WHERE role='report' ORDER BY id DESC LIMIT 2")
+        let iso = ISO8601DateFormatter()
+        guard rows.step(), let end = iso.date(from: rows.text(0) ?? "") else { return nil }
+        let lines = (rows.text(1) ?? "").components(separatedBy: "\n")
+        let start = rows.step() ? iso.date(from: rows.text(0) ?? "") : nil
+        let counts = lines.first { $0.hasPrefix("New arrivals: ") }?.split(separator: " ").compactMap { Int($0) } ?? []
+        let keys = lines.compactMap { line -> String? in
+            guard let marker = line.range(of: " · #"),
+                  let id = Int(line[marker.upperBound...].prefix(while: { $0.isHexDigit }), radix: 16) else { return nil }
+            return "arrival.\(id)"
+        }
+        return Batch(start: start, end: end, arrivals: counts.first ?? 0,
+                     moves: counts.count > 1 ? counts[1] : 0, keys: keys)
+    }
+
     @discardableResult
-    func run(force: Bool = false) async throws -> String {
+    func run(force: Bool = false, preview: Bool = false) async throws -> String {
         let db = try DB(path: store.db.path)
         try db.exec("BEGIN")
+        let prior = try lastBatch(db)
+        let now = Date()
         let pairs = try ["new_messages", "spam_moved", "important_flagged"].map { key in
             (key, try db.int("SELECT CAST(value AS INTEGER) FROM meta WHERE key=?1") { $0.bindText("counter." + key, 1) })
         }
@@ -58,24 +98,40 @@ final class DailyReport {
         let filters = Guardrails(settings: settings)
         let accounts = Set(settings.settings.accounts.map(\.id))
         while query.step() {
-            guard let key = query.text(0), let number = Int(key.dropFirst(8)) else { continue }
+            guard let key = query.text(0), Int(key.dropFirst(8)) != nil else { continue }
             keys.append(key)
-            guard let m = try store.message(shortHex: String(number, radix: 16)),
+        }
+        let batch = Batch(start: prior?.end, end: now, arrivals: pairs[0].1, moves: pairs[1].1, keys: keys)
+        var display = batch
+        if preview, let prior {
+            display.start = prior.start
+            display.arrivals += prior.arrivals
+            display.moves += prior.moves
+            display.keys += prior.keys
+        }
+        var seen = Set<String>()
+        for key in display.keys where seen.insert(key).inserted {
+            guard let number = Int(key.dropFirst(8)),
+                  let m = try store.message(shortHex: String(number, radix: 16)),
                   accounts.contains(m.accountID), m.mailbox == "INBOX" else { continue }
             inbox.append("\(m.accountID) · " + m.chatListing(filters))
         }
         try db.exec("COMMIT")
-        let rendered = "New arrivals: \(pairs[0].1) · Moved to Spam: \(pairs[1].1)"
-        var lines = [rendered, "New mail still in Inbox: \(inbox.count) · ★ Attention"] + inbox
-        if pairs[0].1 > keys.count {
-            lines.append("\(pairs[0].1 - keys.count) earlier arrivals have counts only.")
+        let rendered = "New arrivals: \(display.arrivals) · Moved to Spam: \(display.moves)"
+        var lines = [Self.intervalLabel(from: display.start, to: now), rendered]
+        if display.moves > 0 { lines.append("Spam moves can include older mail.") }
+        lines.append("New mail still in Inbox: \(inbox.count)" + (inbox.isEmpty ? "" : " · ★ Attention"))
+        lines += inbox
+        if display.arrivals > display.keys.count && !(preview && prior != nil) {
+            lines.append("\(display.arrivals - display.keys.count) earlier arrivals have counts only.")
         }
         let n = settings.settings.notifications
         let weekly = n.reportPeriod == "weekly"
-        let key = periodKey(Date())
+        let key = periodKey(now)
         try Task.checkCancellation()
         let text = lines.joined(separator: "\n")
         let title = weekly ? "Weekly email report" : "Daily email report"
+        if preview { return title + "\n" + text }
         let local = await notifier.post(id: "report-\(n.reportPeriod)-\(key)", title: title, body: text)
         try Task.checkCancellation()
         var remote = false
@@ -91,6 +147,8 @@ final class DailyReport {
         try db.exec("BEGIN IMMEDIATE")
         var committed = false
         defer { if !committed { _ = try? db.exec("ROLLBACK") } }
+        let json = String(decoding: try JSONEncoder().encode(batch), as: UTF8.self)
+        try db.run("INSERT OR REPLACE INTO meta(key,value) VALUES ('report.batch',?1)") { $0.bindText(json, 1) }
         for key in keys {
             try db.run("DELETE FROM meta WHERE key=?1") { $0.bindText(key, 1) }
         }

@@ -4,12 +4,12 @@
 # The Sync and Run-agent buttons were oversized custom-view items (44x32,
 # their own glyph host) that read as a different control type from the
 # rest of the bar. They are now standard bordered items — the same control,
-# bezel, glyph tint and 44x28 size as Stop/Finish/Chat/Log/Settings — and
+# bezel, glyph tint and 44x28 size as Chat/Log/Settings — and
 # both carry the ONE shared spin animation (a vsync-locked CADisplayLink,
 # one turn in 1.1 s, clockwise).
 #
 # Assertions:
-#   1. Every icon button is standard: view=nil, min=max=44x28 (SPEC §6.3).
+#   1. Each ordinary icon button is standard: view=nil, min=max=44x28 (SPEC §6.3).
 #   2. The Sync button runs the shared spin during a sync (SPIN [sync]).
 #   3. The Run button runs the same shared spin (SPIN [run]).
 #
@@ -27,7 +27,10 @@ if [ -z "$TB" ]; then
   bad "icon buttons are standard 44x28" "no [toolbar] dump lines in stderr"
 else
   BADITEMS=""
-  for id in receiveNow runNow stop finishStop chat log settings; do
+  if echo "$TB" | grep -q '^\[toolbar\] finishStop '; then
+    BADITEMS="unexpected finishStop"
+  fi
+  for id in receiveNow runNow chat log settings; do
     LINE=$(echo "$TB" | grep "^\[toolbar\] $id " | tail -1)
     if [ -z "$LINE" ]; then
       BADITEMS="$BADITEMS $id(missing)"
@@ -38,10 +41,10 @@ else
     fi
   done
   if [ -z "$BADITEMS" ]; then
-    ok "all 7 icon buttons are standard 44x28 (no custom views)" \
-       "receiveNow runNow stop finishStop chat log settings"
+    ok "all 5 ordinary icon buttons are standard 44x28 (no custom views)" \
+       "receiveNow runNow chat log settings"
   else
-    bad "all 7 icon buttons are standard 44x28 (no custom views)" \
+    bad "all 5 ordinary icon buttons are standard 44x28 (no custom views)" \
         "non-conforming:$BADITEMS"
   fi
 fi

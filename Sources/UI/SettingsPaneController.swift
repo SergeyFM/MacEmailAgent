@@ -19,14 +19,14 @@ final class SettingsPaneController: NSViewController {
     enum Section: Int, CaseIterable {
         case accounts, llm, classification, prompts, notifications, telegram, guardrails, logging
         var title: String {
-            ["Mailboxes", "Local models", "Sorting & learning", "Agents", "Alerts & reports", "Telegram", "Privacy filters", "Activity log"][rawValue]
+            ["Mailboxes", "Providers & models", "Sorting & learning", "Agents", "Alerts & reports", "Telegram", "Privacy filters", "Activity log"][rawValue]
         }
         var symbol: String {
             ["envelope", "cpu", "tray.full", "person.3", "bell", "paperplane", "hand.raised", "list.bullet.rectangle"][rawValue]
         }
         var summary: String {
             ["Connect an account and choose its folders. MacEmailAgent does not send email.",
-             "Choose one model for sorting, learning and chat. Mail stays on this Mac.",
+             "Choose an active provider and a default model. Only local connections are supported.",
              "Choose when the assistant runs and how it uses past decisions.",
              "Statistics cover all saved accounts. Hover over a number for details.",
              "Choose desktop alerts and schedule a summary of new mail, spam and mail needing attention.",
@@ -36,7 +36,7 @@ final class SettingsPaneController: NSViewController {
         }
     }
 
-    private var models: [String] = []
+    private var models: [String] = [] { didSet { if models.isEmpty { discoveredLevels = [:] } } }
     private var chats: [(String,String)] = []
     private var generation = UUID()
     private var activeIndex: Int { draft.llm.profiles.firstIndex { $0.id == draft.llm.activeProfileID } ?? 0 }
@@ -57,6 +57,8 @@ final class SettingsPaneController: NSViewController {
         self.ctx = ctx
         self.draft = ctx.settings.settings
         super.init(nibName: nil, bundle: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(automaticCompactionFinished(_:)),
+                                               name: LearningStore.didCompact, object: ctx.learning)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -288,7 +290,7 @@ final class SettingsPaneController: NSViewController {
             }
             guard let box = card else { continue }
             box.addArrangedSubview(row)
-            if row.identifier?.rawValue == "statistics" || row is NSScrollView || row is NSTextField && row.identifier == nil {
+            if row.identifier?.rawValue == "learning.compactionStatus" || row.identifier?.rawValue == "providerRow" || row.identifier?.rawValue == "statistics" || row is NSScrollView || row is NSTextField && row.identifier == nil {
                 row.widthAnchor.constraint(equalTo: box.widthAnchor, constant: -36).isActive = true
             }
         }
@@ -415,6 +417,11 @@ final class SettingsPaneController: NSViewController {
         let row = NSStackView(views: [l, control])
         row.orientation = .horizontal
         row.spacing = 8
+        if l.intrinsicContentSize.width > 158 {
+            l.maximumNumberOfLines = 0
+            l.lineBreakMode = .byWordWrapping
+            l.preferredMaxLayoutWidth = 158
+        }
         l.widthAnchor.constraint(equalToConstant: 158).isActive = true
         l.setContentHuggingPriority(.required, for: .horizontal)
         control.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -547,15 +554,20 @@ final class SettingsPaneController: NSViewController {
         let profile = draft.llm.activeProfile
         let ticket = generation
         guard !profile.model.isEmpty else { status("Choose a model to test.", error: true); return }
-        issueLabel.stringValue = "Testing \(profile.model)…"
+        issueLabel.stringValue = "Testing model selection…"
         ctx.jobs.run { [self] in
             do {
                 try Task.checkCancellation()
                 let response = try await ctx.llm.complete(messages: [LLMMessage(role: "user", content: "Reply with OK.")], profile: profile)
                 guard ticket == generation, draft.llm.activeProfile == profile else { return }
                 guard !response.text.isEmpty else { throw AgentLoop.AgentError.simple("Empty model response") }
-                issueLabel.textColor = .systemGreen
-                issueLabel.stringValue = "\(profile.model) responded"
+                if let warning = response.selectionWarning {
+                    status(warning + " " + response.requestedModel + " responded.")
+                    issueLabel.textColor = .systemOrange
+                } else {
+                    status(response.requestedModel + " responded")
+                    issueLabel.textColor = .systemGreen
+                }
             } catch {
                 guard ticket == generation else { return }
                 issueLabel.textColor = .systemRed
@@ -564,44 +576,175 @@ final class SettingsPaneController: NSViewController {
         }
     }
 
+    private weak var currentProviderButton: NSButton?
+    private weak var currentProviderURL: NSTextField?
+    private weak var manualModelID: NSTextField?
+    private var discoveredLevels: [String: [String]] = [:]
+    private var modelButtons = [String: (use: NSButton, primary: NSButton)]()
+
+    private func providerRow(_ views: [NSView]) -> NSStackView {
+        let row = NSStackView(views: views)
+        row.identifier = .init("providerRow")
+        row.spacing = 10
+        row.alignment = .centerY
+        contentStack.addArrangedSubview(row)
+        return row
+    }
+
     private func buildLLMSection() {
-        contentStack.addArrangedSubview(sectionLabel("Saved models"))
         let i = activeIndex
         let prof = draft.llm.profiles[i]
-        let names = draft.llm.profiles.enumerated().map { "\($0.offset + 1)   \($0.element.name)" }
-        contentStack.addArrangedSubview(labeledPopup("Active profile", names, names[i]) { [weak self] value in
-            guard let self, let idx = names.firstIndex(of: value) else { return }
-            self.draft.llm.activeProfileID = self.draft.llm.profiles[idx].id
-            self.models = []
-            self.rebuildSection()
-        })
-        let remove = bottomButton("Remove profile", #selector(removeLLMProfile))
-        remove.isEnabled = names.count > 1
-        contentStack.addArrangedSubview(NSStackView(views: [bottomButton("Add model", #selector(addLLMProfile)), remove]))
-        contentStack.addArrangedSubview(sectionLabel("Model connection"))
-        contentStack.addArrangedSubview(labeledField("Profile name", prof.name) { [weak self] in self?.draft.llm.profiles[i].name = $0 })
-        contentStack.addArrangedSubview(labeledField("Server URL", prof.baseURL) { [weak self] in self?.draft.llm.profiles[i].baseURL = $0 })
-        contentStack.addArrangedSubview(labeledField("API key (optional)", prof.apiKey) { [weak self] in self?.draft.llm.profiles[i].apiKey = $0 })
-        let load = bottomButton(models.isEmpty ? "Find models" : "Refresh list", #selector(findModels))
-        contentStack.addArrangedSubview(load)
-        if !models.isEmpty {
-            let placeholder = "Choose a model…"
-            contentStack.addArrangedSubview(labeledPopup("Available models", [placeholder] + models, models.contains(prof.model) ? prof.model : placeholder) { [weak self] value in
-                guard let self, self.models.contains(value), value != placeholder else { self?.status("Refresh the model list for this server."); return }
-                if ["New model", "", self.draft.llm.profiles[i].model].contains(self.draft.llm.profiles[i].name) {
-                    self.draft.llm.profiles[i].name = value
-                }
-                self.draft.llm.profiles[i].model = value
-                self.rebuildSection()
-            })
+        contentStack.addArrangedSubview(sectionLabel("Providers"))
+        for (index, provider) in draft.llm.profiles.enumerated() {
+            let radio = NSButton(radioButtonWithTitle: provider.name, target: self, action: #selector(selectProvider(_:)))
+            radio.tag = index
+            radio.state = index == i ? .on : .off
+            radio.font = .systemFont(ofSize: 13, weight: index == i ? .semibold : .regular)
+            let address = NSTextField(labelWithString: provider.baseURL)
+            if index == i { currentProviderButton = radio; currentProviderURL = address }
+            address.textColor = .secondaryLabelColor
+            address.font = .systemFont(ofSize: 11)
+            address.lineBreakMode = .byTruncatingMiddle
+            address.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            let selected = NSTextField(labelWithString: index == i ? "Active" : "")
+            selected.textColor = .controlAccentColor
+            selected.font = .systemFont(ofSize: 12, weight: .semibold)
+            _ = providerRow([radio, address, NSView(), selected])
         }
-        contentStack.addArrangedSubview(labeledField("Model ID", prof.model, width: 360) { [weak self] in self?.draft.llm.profiles[i].model = $0 })
-        hint("Find models on your local server or enter an ID manually. Test sends a short sample without mail. Save makes this profile active.")
-        let test = bottomButton("Test model", #selector(testModel))
-        contentStack.addArrangedSubview(test)
+        let remove = bottomButton("Remove provider", #selector(removeLLMProfile))
+        remove.isEnabled = draft.llm.profiles.count > 1
+        contentStack.addArrangedSubview(NSStackView(views: [bottomButton("Add provider", #selector(addLLMProfile)), remove]))
+        contentStack.addArrangedSubview(labeledField("Provider name", prof.name) { [weak self] value in
+            self?.draft.llm.profiles[i].name = value
+            self?.currentProviderButton?.title = value.isEmpty ? "Unnamed provider" : value
+        })
+        contentStack.addArrangedSubview(labeledField("Server URL", prof.baseURL) { [weak self] in self?.draft.llm.profiles[i].baseURL = $0; self?.currentProviderURL?.stringValue = $0 })
+        contentStack.addArrangedSubview(labeledField("API key (optional)", prof.apiKey) { [weak self] in self?.draft.llm.profiles[i].apiKey = $0 })
+
+        contentStack.addArrangedSubview(sectionLabel("Models"))
+        let load = bottomButton(models.isEmpty ? "Find models" : "Refresh list", #selector(findModels))
+        let manual = NSTextField()
+        manual.placeholderString = "Or enter a model ID"
+        manual.setAccessibilityLabel("Manual model ID")
+        manual.target = self
+        manual.action = #selector(addModelID)
+        manualModelID = manual
+        _ = providerRow([load, manual, bottomButton("Add ID", #selector(addModelID))])
+        let ids = prof.selectedIDs + models.filter { !prof.selectedIDs.contains($0) }
+        modelButtons.removeAll()
+        if !ids.isEmpty {
+            func column(_ text: String, _ width: CGFloat? = nil) -> NSTextField {
+                let label = NSTextField(labelWithString: text)
+                label.font = .systemFont(ofSize: 11, weight: .semibold)
+                label.textColor = .secondaryLabelColor
+                if let width {
+                    label.widthAnchor.constraint(equalToConstant: width).isActive = true
+                    label.alignment = .center
+                }
+                return label
+            }
+            _ = providerRow([column("Use model"), NSView(), column("Default", 66), column("Reasoning", 112)])
+            for id in ids {
+                let use = NSButton(checkboxWithTitle: id, target: self, action: #selector(toggleModel(_:)))
+                use.identifier = .init(id)
+                use.toolTip = id
+                use.cell?.lineBreakMode = .byTruncatingMiddle
+                use.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                use.setContentHuggingPriority(.defaultLow, for: .horizontal)
+                let primary = NSButton(radioButtonWithTitle: "", target: self, action: #selector(chooseDefault(_:)))
+                primary.identifier = .init(id)
+                primary.setAccessibilityLabel("Default model " + id)
+                primary.toolTip = "Use " + id + " as the default"
+                let slot = NSView()
+                slot.addSubview(primary)
+                primary.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    slot.widthAnchor.constraint(equalToConstant: 66),
+                    slot.heightAnchor.constraint(equalToConstant: 20),
+                    primary.centerXAnchor.constraint(equalTo: slot.centerXAnchor),
+                    primary.centerYAnchor.constraint(equalTo: slot.centerYAnchor)
+                ])
+                modelButtons[id] = (use, primary)
+                let effort = NSPopUpButton(frame: .zero, pullsDown: false)
+                effort.widthAnchor.constraint(equalToConstant: 112).isActive = true
+                effort.setAccessibilityLabel("Reasoning for " + id)
+                effort.identifier = .init(id)
+                let levels = discoveredLevels[id] ?? LLMProfile.levels(for: id)
+                let current = prof.reasoningByModel[id] ?? "off"
+                for level in ["auto"] + levels + [current] where !effort.itemArray.contains(where: { $0.representedObject as? String == level }) {
+                    effort.addItem(withTitle: level == "auto" ? "Server" : level == "xhigh" ? "Extra high" : level.capitalized)
+                    effort.lastItem?.representedObject = level
+                    if level == current { effort.selectItem(at: effort.numberOfItems - 1) }
+                }
+                effort.target = self
+                effort.action = #selector(reasoningChanged(_:))
+                _ = providerRow([use, NSView(), slot, effort])
+            }
+            updateModelButtons()
+        }
+        contentStack.addArrangedSubview(labeledCheck("Prefer an already loaded model", prof.preferLoadedModel) { [weak self] on in
+            self?.draft.llm.profiles[i].preferLoadedModel = on
+        })
+        hint("Off always uses the default. On reuses the most recently active checked model if loaded. oMLX may require an API key to check this. Server leaves reasoning to the provider.")
+        contentStack.addArrangedSubview(bottomButton("Test model", #selector(testModel)))
         contentStack.addArrangedSubview(sectionLabel("Advanced"))
         contentStack.addArrangedSubview(labeledStepper("Chat tool limit", draft.llm.maxToolSteps, min: 1, max: 50) { [weak self] in self?.draft.llm.maxToolSteps = Int($0) })
+        hint("Maximum tool calls per free-form chat question. Listing mail, opening a message and replying via a tool each use one call. Higher limits allow more lookups but can take longer. Sorting is unaffected.")
         contentStack.addArrangedSubview(labeledStepper("Timeout in seconds", draft.llm.requestTimeoutSeconds, min: 5, max: 3600) { [weak self] in self?.draft.llm.requestTimeoutSeconds = Int($0) })
+    }
+
+    @objc private func selectProvider(_ sender: NSButton) {
+        draft.llm.activeProfileID = draft.llm.profiles[sender.tag].id
+        models = []
+        rebuildSection()
+    }
+
+    private func updateModelButtons() {
+        let profile = draft.llm.activeProfile
+        let selected = Set(profile.selectedIDs)
+        for (id, buttons) in modelButtons {
+            buttons.use.state = selected.contains(id) ? .on : .off
+            buttons.primary.state = id == profile.model ? .on : .off
+            buttons.use.toolTip = id == profile.model ? "Choose another default before unchecking this model." : id
+        }
+        refreshSaveState()
+    }
+
+    @objc private func toggleModel(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        let i = activeIndex
+        if draft.llm.profiles[i].model == id {
+            sender.state = .on
+            status("Choose another default before unchecking this model.")
+            return
+        }
+        if draft.llm.profiles[i].model.isEmpty {
+            draft.llm.profiles[i].makeDefault(id)
+        } else {
+            draft.llm.profiles[i].allowedModelIDs.removeAll { $0 == id }
+            if sender.state == .on { draft.llm.profiles[i].allowedModelIDs.append(id) }
+        }
+        updateModelButtons()
+    }
+
+    @objc private func chooseDefault(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        draft.llm.profiles[activeIndex].makeDefault(id)
+        updateModelButtons()
+    }
+
+    @objc private func reasoningChanged(_ sender: NSPopUpButton) {
+        guard let id = sender.identifier?.rawValue, let level = sender.selectedItem?.representedObject as? String else { return }
+        draft.llm.profiles[activeIndex].reasoningByModel[id] = level
+        refreshSaveState()
+    }
+
+    @objc private func addModelID() {
+        guard let id = manualModelID?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return }
+        let i = activeIndex
+        if draft.llm.profiles[i].model.isEmpty { draft.llm.profiles[i].makeDefault(id) }
+        else if !draft.llm.profiles[i].selectedIDs.contains(id) { draft.llm.profiles[i].allowedModelIDs.append(id) }
+        rebuildSection()
     }
 
     private func status(_ text: String, error: Bool = false) {
@@ -619,10 +762,12 @@ final class SettingsPaneController: NSViewController {
             do {
                 try Task.checkCancellation()
                 let found = try await SetupDiscovery.models(profile)
+                let levels = await SetupDiscovery.reasoningLevels(profile)
                 guard generation == ticket, draft.llm.activeProfile == profile else { return }
                 models = found
+                discoveredLevels = levels
                 rebuildSection()
-                status("\(found.count) models found. Choose one under Available models.")
+                status("\(found.count) models found. Choose a default and check any alternatives.")
             } catch { if ticket == generation { status(error.localizedDescription, error: true) } }
         }
     }
@@ -643,10 +788,93 @@ final class SettingsPaneController: NSViewController {
         if let agent = LearningInspector.Agent(rawValue: button.tag) { onInspect?(agent) }
     }
 
-    private func compactionStatus() -> String {
-        if compacting { return "Analyzing all saved learning examples…" }
-        do { return try ctx.learning.lastCompaction()?.summary ?? "No analysis yet." }
-        catch { return "Could not read the previous analysis." }
+    private weak var resultsStack: NSStackView?
+    private weak var qualityButton: NSButton?
+    private weak var qualityLabel: NSTextField?
+    private var qualityTask: Task<Void, Never>?
+    private var qualityResult = ""
+
+    private func renderCompaction() {
+        guard let stack = resultsStack else { return }
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        guard let report = try? ctx.learning.lastCompaction(), let comparison = report.comparison else { return }
+        let rows = [["Knowledge base", "Before", "After"]] + comparison.rows
+        let cells = rows.enumerated().map { r, row in
+            row.enumerated().map { c, value -> NSView in
+                let field = NSTextField(labelWithString: value)
+                field.font = .monospacedDigitSystemFont(ofSize: 12, weight: r == 0 || c == 2 ? .semibold : .regular)
+                field.textColor = r == 0 ? .secondaryLabelColor : .labelColor
+                field.alignment = c == 0 ? .left : .right
+                field.widthAnchor.constraint(greaterThanOrEqualToConstant: c == 0 ? 216 : 102).isActive = true
+                return field
+            }
+        }
+        let grid = NSGridView(views: cells)
+        grid.columnSpacing = 16
+        grid.rowSpacing = 5
+        grid.xPlacement = .fill
+        stack.addArrangedSubview(grid)
+        let note = NSTextField(wrappingLabelWithString: comparison.context)
+        note.font = .systemFont(ofSize: 11)
+        note.textColor = .secondaryLabelColor
+        note.preferredMaxLayoutWidth = 480
+        stack.addArrangedSubview(note)
+    }
+
+    @objc private func showCompactionDetails() {
+        let alert = NSAlert()
+        alert.messageText = "Learning compaction details"
+        alert.informativeText = (try? ctx.learning.lastCompaction()?.diagnostics) ?? "No successful compaction yet."
+        alert.runModal()
+    }
+
+    @objc private func evaluateLearning(_ sender: NSButton) {
+        if let task = qualityTask {
+            task.cancel()
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Compare classification accuracy?"
+        alert.informativeText = "Use the saved default model and up to 12 held-out feedback examples per account. Each excerpt is classified with and without compaction. This can take several minutes. Mail and learning stay unchanged."
+        alert.addButton(withTitle: "Evaluate")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        sender.title = "Cancel evaluation"
+        qualityResult = "Evaluating held-out examples…"
+        qualityLabel?.stringValue = qualityResult
+        let context = ctx
+        let work = Task.detached(priority: .utility) {
+            do { return try await context.learning.evaluate(using: context.loop) }
+            catch { return Task.isCancelled ? "Evaluation cancelled." : "Evaluation failed: \(error)" }
+        }
+        let id = context.jobs.register(work)
+        qualityTask = Task { [weak self] in
+            let text = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            context.jobs.finish(id)
+            self?.qualityTask = nil
+            self?.qualityResult = text
+            self?.qualityButton?.title = "Evaluate accuracy…"
+            self?.qualityLabel?.stringValue = text
+        }
+    }
+
+    @objc private func automaticCompactionFinished(_ notification: Notification) {
+        guard section == .prompts, compactionLabel != nil else { return }
+        compactionLabel?.stringValue = compactionStatus()
+        renderCompaction()
+        refreshAgentStatistics()
+    }
+
+    private func compactionStatus(error: Error? = nil) -> String {
+        do {
+            let report = try ctx.learning.lastCompaction()
+            let date = report?.date.formatted(date: .abbreviated, time: .shortened) ?? "Never"
+            var lines = ["Last successful compaction · " + date]
+            if let error { lines.append("Analysis failed. \(error)") }
+            else if compacting { lines.append("Analyzing all saved learning examples…") }
+            if let report { lines.append(report.details) }
+            return lines.joined(separator: "\n")
+        } catch { return "Last successful compaction · Unavailable" }
     }
 
     @objc private func compactLearning(_ button: NSButton) {
@@ -665,10 +893,11 @@ final class SettingsPaneController: NSViewController {
             self.compacting = false
             self.compactButton?.isEnabled = true
             switch result {
-            case .success(let report):
-                self.compactionLabel?.stringValue = report.summary
+            case .success:
+                self.compactionLabel?.stringValue = self.compactionStatus()
+                self.renderCompaction()
                 self.refreshAgentStatistics()
-            case .failure(let error): self.compactionLabel?.stringValue = "Analysis failed. \(error)"
+            case .failure(let error): self.compactionLabel?.stringValue = self.compactionStatus(error: error)
             }
         }
     }
@@ -683,9 +912,9 @@ final class SettingsPaneController: NSViewController {
             ("Chat size", "Text of all saved chat messages, excluding database overhead.")
         ] : [
             ("Feedback", "All saved examples for this agent, excluding its own predictions."),
-            ("Usable rules", "Current patterns eligible to match mail when personalization is on."),
+            ("Active rules", "Current patterns eligible to match mail when personalization is on."),
             ("Mixed", "Current patterns with feedback on both sides, including withheld patterns."),
-            ("Overrides", "Usable rules with a manual correction.")
+            ("Overrides", "Active rules with a manual correction.")
         ]
         items.append(("Prompt chars", "Characters in the editable instructions below, including unsaved edits."))
         let row = NSStackView()
@@ -749,19 +978,34 @@ final class SettingsPaneController: NSViewController {
         let run = NSButton(title: "Analyze and compact all learning", target: self, action: #selector(compactLearning(_:)))
         compactButton = run
         run.isEnabled = !compacting
-        contentStack.addArrangedSubview(run)
         let status = NSTextField(wrappingLabelWithString: compactionStatus())
         status.font = .systemFont(ofSize: 12, weight: .medium)
         status.preferredMaxLayoutWidth = 500
         status.textColor = .secondaryLabelColor
+        status.identifier = .init("learning.compactionStatus")
         compactionLabel = status
         contentStack.addArrangedSubview(status)
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        resultsStack = stack
+        contentStack.addArrangedSubview(stack)
+        renderCompaction()
+        let quality = bottomButton(qualityTask == nil ? "Evaluate accuracy…" : "Cancel evaluation", #selector(evaluateLearning(_:)))
+        qualityButton = quality
+        contentStack.addArrangedSubview(NSStackView(views: [run, bottomButton("View details", #selector(showCompactionDetails)), quality]))
+        let result = NSTextField(wrappingLabelWithString: qualityResult)
+        result.font = .systemFont(ofSize: 12)
+        result.preferredMaxLayoutWidth = 500
+        qualityLabel = result
+        contentStack.addArrangedSubview(result)
         contentStack.addArrangedSubview(labeledCheck("Compact learning daily", draft.prompts.compactDaily) { [weak self] in self?.draft.prompts.compactDaily = $0 })
         let hours = (0..<24).map { String(format: "%02d:00", $0) }
         contentStack.addArrangedSubview(labeledPopup("Local time", hours, hours[draft.prompts.compactHour]) { [weak self] in
             self?.draft.prompts.compactHour = hours.firstIndex(of: $0) ?? 3
         })
-        hint("Compares all saved feedback separately for each account and agent. Merges overlapping patterns and preserves manual rules, instructions and history. Automatic compaction and catch-up require the agent timer to be on. Manual analysis works anytime.")
+        hint("Only matching rules enter the sorting prompt. Token counts exclude email text, instructions and separate comparisons. Scheduled runs require the timer and skip unchanged learning. Manual analysis always rebuilds.")
 
         for (title, keyPath) in [
             ("Spam agent", \PromptSettings.spamPrompt),
@@ -918,6 +1162,11 @@ final class SettingsPaneController: NSViewController {
     }
 
     private func buildLoggingSection() {
+        contentStack.addArrangedSubview(sectionLabel("Files on this Mac"))
+        let size = LiveLogSize(log: ctx.log)
+        contentStack.addArrangedSubview(labeledRow("Current log size", size))
+        contentStack.addArrangedSubview(labeledRow("Log file", FinderButton(file: ctx.log.logFileURL)))
+        contentStack.addArrangedSubview(labeledRow("Settings file", FinderButton(file: ctx.settings.path)))
         contentStack.addArrangedSubview(sectionLabel("Logging"))
         let levels = ["debug", "info", "warn", "error"]
         let popup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -1022,8 +1271,8 @@ final class SettingsPaneController: NSViewController {
         hint("Clear Done to ask for a new decision. Click a star without teaching. Use Set star (learn) or Remove star (learn) to teach attention preferences.")
         contentStack.addArrangedSubview(sectionLabel("Learning from corrections"))
         hint("Move with Learn to teach a pattern. Move Once makes a single exception. Only star actions marked (learn) teach attention preferences.")
-        contentStack.addArrangedSubview(labeledStepper("Patterns per agent", draft.classification.fewShotExamples, min: 0, max: 10) { [weak self] in self?.draft.classification.fewShotExamples = Int($0) })
-        hint("Only matching patterns are used. Zero pauses personalization. Review patterns and correction history under Learning in the mail window.")
+        contentStack.addArrangedSubview(labeledStepper("Max matching patterns per email per agent", draft.classification.fewShotExamples, min: 0, max: 10) { [weak self] in self?.draft.classification.fewShotExamples = Int($0) })
+        hint("For each email, Spam and Attention each use up to this many of their strongest matching patterns. Set to 0 to pause personalization. Saved patterns and corrections stay in Learning.")
         contentStack.addArrangedSubview(labeledStepper("Messages per folder", draft.classification.seedLimit, min: 1, max: 100000) { [weak self] in self?.draft.classification.seedLimit = Int($0) })
         hint("Only used when you choose Learn from current mailbox. This limits how many recent messages the assistant examines in each folder. Changing it does not start learning.")
     }
@@ -1037,13 +1286,10 @@ final class SettingsPaneController: NSViewController {
 
     @objc private func addLLMProfile() {
         let cur = draft.llm.activeProfile
-        draft.llm.profiles.append(LLMProfile(name: "New model",
-                                             baseURL: cur.baseURL, model: "",
-                                             apiKey: cur.apiKey))
+        draft.llm.profiles.append(LLMProfile(name: "New provider", baseURL: cur.baseURL))
         draft.llm.activeProfileID = draft.llm.profiles.last?.id
         models = []
         rebuildSection()
-        findModels()
     }
 
     @objc private func removeLLMProfile() {
@@ -1266,6 +1512,34 @@ extension SettingsPaneController: NSTableViewDataSource, NSTableViewDelegate {
                 section = s
                 rebuildSection()
             }
+        }
+    }
+}
+
+private final class LiveLogSize: NSTextField {
+    private let log: LogStore
+    private var timer: Timer?
+
+    init(log: LogStore) {
+        self.log = log
+        super.init(frame: .zero)
+        isEditable = false
+        isBordered = false
+        drawsBackground = false
+        stringValue = log.displaySize
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        timer?.invalidate()
+        guard window != nil else { return }
+        stringValue = log.displaySize
+        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let size = self.log.displaySize
+            if self.stringValue != size { self.stringValue = size }
         }
     }
 }
