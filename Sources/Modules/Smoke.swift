@@ -331,6 +331,20 @@ enum Smoke {
             await ctx.notifier.connectionLost(accountID: "fake-outage", host: "private-server.test",
                                               error: "sensitive-info", now: outageStart.addingTimeInterval(seconds))
         }
+        check("both service delays default to ten minutes", ctx.settings.settings.notifications.mailDelay == 10 && ctx.settings.settings.notifications.modelDelay == 10)
+        check("short model interruption stays silent", try !ctx.store.chatHistory().contains { $0.content.contains("Local model processing") })
+        func failModel(_ seconds: TimeInterval) async {
+            await ctx.notifier.modelFailed(accountID: "test-model", issue: .limit, now: outageStart.addingTimeInterval(seconds))
+        }
+        await failModel(0)
+        await failModel(599)
+        check("model waits for confirmed failure", try !ctx.store.chatHistory().contains { $0.content.contains("test-model") })
+        await failModel(600)
+        await failModel(601)
+        for _ in 0..<2 { await ctx.notifier.modelRestored(accountID: "test-model") }
+        let modelEvents = try ctx.store.chatHistory().filter { $0.content.contains("test-model") }
+        check("model failure explains output limit and recovers once", modelEvents.count == 2 && modelEvents.first?.content.contains("output limit") == true && modelEvents.last?.content.contains("resumed") == true)
+        try ctx.settings.update { $0.notifications.mailAlertDelayMinutes = 2 }
         await failSync(0)
         await failSync(119)
         await ctx.notifier.connectionRestored(accountID: "fake-outage")
@@ -341,11 +355,15 @@ enum Smoke {
         await failSync(271)
         for _ in 0..<2 { await ctx.notifier.connectionRestored(accountID: "fake-outage") }
         let notices = try ctx.store.chatHistory().map { $0.content }.filter { $0.contains("fake-outage") }
-        check("Agent chat mirrors one outage and recovery", notices == ["Mail connection lost · fake-outage", "Mail connection restored · fake-outage"])
+        check("Agent chat mirrors one outage and recovery", notices.count == 2 && notices.first?.hasPrefix("Mail sync delayed · fake-outage") == true && notices.last == "Mail sync restored · fake-outage")
         let alerts = try String(contentsOfFile: tgLogPath, encoding: .utf8)
-        check("Telegram model failure and recovery", alerts.contains("Local model failed") && alerts.contains("Local model restored"))
-        check("Telegram connection alerts deduplicate", alerts.components(separatedBy: "Mail connection lost").count == 2 && alerts.components(separatedBy: "Mail connection restored").count == 2)
+        check("Telegram model failure and recovery", alerts.contains("Local model processing delayed") && alerts.contains("Local model processing resumed"))
+        check("Telegram connection alerts deduplicate", alerts.components(separatedBy: "Mail sync delayed").count == 2 && alerts.components(separatedBy: "Mail sync restored").count == 2)
         check("Telegram omits raw connection details", !alerts.contains("sensitive-info") && !alerts.contains("private-server.test"))
+        try ctx.settings.update { $0.notifications.modelAlertDelayMinutes = 0 }
+        await ctx.notifier.modelFailed(accountID: "immediate-test", issue: .timeout)
+        check("zero delay permits immediate model timeout", try ctx.store.chatHistory().last?.content.contains("immediate-test · The local model request timed out") == true)
+        await ctx.notifier.modelRestored(accountID: "immediate-test")
         let oldNotifications = ctx.settings.settings.notifications
         try ctx.settings.update { $0.notifications.telegramBaseURL = "http://127.0.0.1:1" }
         try ctx.store.bumpCounter("new_messages", by: 2)
@@ -356,6 +374,14 @@ enum Smoke {
         check("report command adds pending arrivals without consuming them",
               try extended.contains("New arrivals: \((Int(priorArrivals) ?? -1) + expected) ·") &&
               ctx.store.counter("new_messages") == expected && ctx.store.meta("report.batch") == lastBatch)
+        let shortReport = await ctx.chat.submit("/r", in: ctx)
+        check("report aliases and full report hint", shortReport.contains("New arrivals:") && shortReport.hasSuffix("by folder.") && extended.contains("/rf") && tgText.contains("/rf"))
+        for command in ["/rf", "/reportfull"] {
+            let full = await ctx.chat.submit(command, in: ctx)
+            check("full report lists tracked mail without consuming it " + command,
+                  try full.contains("Full report") && full.contains(" · INBOX · ") && full.contains("#") &&
+                  ctx.store.counter("new_messages") == expected && ctx.store.meta("report.batch") == lastBatch)
+        }
         try ctx.store.setMeta("report.lastPeriod", "previous")
         do {
             try await ctx.reports.run(force: true)
@@ -1130,6 +1156,7 @@ enum Smoke {
             let brief = await ctx.chat.submit("what new emails are about?", in: ctx)
             check("briefing uses new arrival body", brief.contains("New Inbox mail") && brief.contains("Friday") && brief.contains("#"), String(brief.prefix(180)))
             check("natural briefing variants", AgentChat.wantsBriefing("what are my new emails about") && AgentChat.wantsBriefing("summarize recent mail") && !AgentChat.wantsBriefing("move new emails"))
+            check("today and week shortcuts", AgentChat.wantsToday("/t") && AgentChat.wantsBriefing("/w"))
             let today = await ctx.chat.submit("what emails today", in: ctx)
             check("today chat lists today's messages", today.hasPrefix("Today ·") && today.contains("Bulk 1"))
             let day = Calendar.current.dateInterval(of: .day, for: Date())!
@@ -1177,6 +1204,9 @@ enum Smoke {
             let rejected = await ctx.chat.submit("/spam #\(first) FFFFFFFFFFFFFFF", in: ctx)
             check("validate whole spam list before any move", try rejected.contains("No changes") && ctx.store.message(shortHex: first)?.mailbox == "INBOX")
             let reply = await ctx.chat.submit("/spam #\(first), /\(second) \(first)", in: ctx)
+            let details = await ctx.chat.submit("/rf", in: ctx)
+            let junk = details.components(separatedBy: " · Junk · ").dropFirst().first?.components(separatedBy: "\n\n").first ?? ""
+            check("full report follows both tracked arrivals into Spam", batch.allSatisfy { junk.contains("#" + $0.shortHex + " ") })
             check("spam confirmations name each message", batch.allSatisfy { reply.contains($0.chatListing(ctx.guardrails)) })
             let lookup = await ctx.chat.submit("/\(first)", in: ctx)
             check("slash ID shows actual Spam folder", lookup.contains("Spam (Junk)"), lookup)

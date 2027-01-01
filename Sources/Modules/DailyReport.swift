@@ -84,7 +84,7 @@ final class DailyReport {
     }
 
     @discardableResult
-    func run(force: Bool = false, preview: Bool = false) async throws -> String {
+    func run(force: Bool = false, preview: Bool = false, full: Bool = false) async throws -> String {
         let db = try DB(path: store.db.path)
         try db.exec("BEGIN")
         let prior = try lastBatch(db)
@@ -109,17 +109,41 @@ final class DailyReport {
             display.moves += prior.moves
             display.keys += prior.keys
         }
+        var folders = [String: [String: [String]]]()
         var seen = Set<String>()
         for key in display.keys where seen.insert(key).inserted {
             guard let number = Int(key.dropFirst(8)),
                   let m = try store.message(shortHex: String(number, radix: 16)),
-                  accounts.contains(m.accountID), m.mailbox == "INBOX" else { continue }
+                  accounts.contains(m.accountID) else { continue }
+            if preview && full {
+                folders[m.accountID, default: [:]][m.mailbox, default: []].append(m.chatListing(filters))
+                continue
+            }
+            guard m.mailbox == "INBOX" else { continue }
             inbox.append("\(m.accountID) · " + m.chatListing(filters))
         }
         try db.exec("COMMIT")
         let rendered = "New arrivals: \(display.arrivals) · Moved to Spam: \(display.moves)"
         var lines = [Self.intervalLabel(from: display.start, to: now), rendered]
         if display.moves > 0 { lines.append("Spam moves can include older mail.") }
+        if preview && full {
+            var listed = 0
+            for account in settings.settings.accounts {
+                guard let boxes = folders[account.id] else { continue }
+                let order = ["INBOX"] + boxes.keys.filter { $0 != "INBOX" }.sorted()
+                for box in order {
+                    guard let rows = boxes[box] else { continue }
+                    listed += rows.count
+                    lines.append("\n\(account.id) · \(box) · \(rows.count)")
+                    lines += rows
+                }
+            }
+            if listed == 0 { lines.append("No report arrivals available to list.") }
+            if display.arrivals > listed {
+                lines.append("\(display.arrivals - listed) arrivals have no available message details.")
+            }
+            return "Full report · arrivals by current folder\n" + lines.joined(separator: "\n")
+        }
         lines.append("New mail still in Inbox: \(inbox.count)" + (inbox.isEmpty ? "" : " · ★ Attention"))
         lines += inbox
         if display.arrivals > display.keys.count && !(preview && prior != nil) {
@@ -129,6 +153,7 @@ final class DailyReport {
         let weekly = n.reportPeriod == "weekly"
         let key = periodKey(now)
         try Task.checkCancellation()
+        lines.append("For more details, use /rf to list report arrivals by folder.")
         let text = lines.joined(separator: "\n")
         let title = weekly ? "Weekly email report" : "Daily email report"
         if preview { return title + "\n" + text }

@@ -105,9 +105,10 @@ actor AgentChat {
 
     static let help = """
     All times local. Daily reports cover the time since the previous delivery (normally 24h).
-    /today — Inbox and Spam dated from 00:00 today
-    /report — last delivered report extended to now (e.g. 24h + 3h = 27h). Does not reset counts.
-    /week — Inbox summaries and Spam titles from 00:00 seven calendar days ago through now
+    /today or /t — Inbox and Spam dated from 00:00 today
+    /reportfull or /rf — list report arrivals by account and current folder, including Spam
+    /report or /r — last delivered report extended to now (e.g. 24h + 3h = 27h). Does not reset counts.
+    /week or /w — Inbox summaries and Spam titles from 00:00 seven calendar days ago through now
     EC1, #EC1 or /EC1 — summarize one email
     /mailboxes — accounts, folders and counts
     /status — agent and timer
@@ -138,7 +139,7 @@ actor AgentChat {
     }
 
     static func wantsToday(_ command: String) -> Bool {
-        if command == "/today" { return true }
+        if command == "/today" || command == "/t" { return true }
         let mail = #"(?:my |the )?(?:new )?(?:e-?mails?|mail|messages?)"#
         let prefix = #"^(?:(?:what|which)(?: are| is|'s)? |(?:show|list|check|get)(?: me)? (?:all )?)?"#
         let today = #"(?:(?:from |for )?today|today's)"#
@@ -171,7 +172,7 @@ actor AgentChat {
     }
 
     static func wantsBriefing(_ command: String) -> Bool {
-        if command == "/week" { return true }
+        if command == "/week" || command == "/w" { return true }
         if command.range(of: #"^check (?:for )?(?:my |the )?(?:new|recent|latest) (?:mail|emails?|messages?) and (?:give|send|show) me (?:a |the )?(?:report|summary)$"#, options: .regularExpression) != nil { return true }
         let mail = #"(?:my |the )?(?:new|latest|recent) (?:e-?mails?|mail|messages?)"#
         let pattern = #"^(?:(?:what(?: are| is|'s)? |tell me about |summari[sz]e |give me a summary of )"# + mail + #"(?: (?:are |is )?about)?|what are my emails about)$"#
@@ -293,10 +294,10 @@ actor AgentChat {
         if Self.wantsToday(command), let day = Calendar.current.dateInterval(of: .day, for: Date()) {
             return try await todayListing(ctx, accounts: accounts, day: day)
         }
-        if command == "/report" {
+        if ["/report", "/r", "/reportfull", "/rf"].contains(command) {
             let sync = await ctx.loop.receiveWithResult()
             guard !sync.stopped else { return sync.summary }
-            let report = try await ctx.reports.run(preview: true)
+            let report = try await ctx.reports.run(preview: true, full: command == "/rf" || command == "/reportfull")
             return sync.busy || !sync.failures.isEmpty ? sync.summary + "\nCached activity\n" + report : report
         }
         if Self.wantsBriefing(command) { return try await briefing(ctx, accounts: accounts) }

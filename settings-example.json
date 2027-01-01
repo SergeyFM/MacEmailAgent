@@ -55,6 +55,8 @@
     "telegramChatID": "",
     "telegramBaseURL": "https://api.telegram.org",
     "dailyReportEnabled": true,
+    "mailAlertDelayMinutes": 10,
+    "modelAlertDelayMinutes": 10,
     "dailyReportHour": 8,
     "dailyReportMinute": 0,
     "reportPeriod": "daily",

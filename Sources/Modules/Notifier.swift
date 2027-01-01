@@ -84,20 +84,37 @@ final class Notifier {
         }
     }
 
-    /// Deduplicated error notice: key stored in meta; refires only after
-    /// `cooldownSeconds` or once `recovered` flips the state.
-    func postDeduped(key: String, title: String, body: String, accountID: String, cooldownSeconds: Int = 1800) async {
-        let now = Int(Date().timeIntervalSince1970)
-        let last = (try? meta.meta("notify.\(key)").flatMap(Int.init)) ?? 0
-        guard now - last >= cooldownSeconds else { return }
-        try? meta.setMeta("notify.\(key)", String(now))
+    // A later failure must confirm the problem. An idle account or model
+    // provides no evidence of an outage, even after the delay has elapsed.
+    private func failure(key: String, pending: String, delay: Int, title: String,
+                         accountID: String, reason: String, now: Date) async {
+        guard !Task.isCancelled else { return }
+        let timestamp = now.timeIntervalSince1970
+        let start = try? meta.meta(pending).flatMap(Double.init)
+        let elapsed: TimeInterval
+        if let start, start <= timestamp {
+            elapsed = timestamp - start
+        } else {
+            try? meta.setMeta(pending, String(timestamp))
+            elapsed = 0
+        }
+        guard elapsed >= Double(delay) * 60 else { return }
+        if let last = try? meta.meta("notify.\(key)").flatMap(Double.init),
+           last <= timestamp, timestamp - last < 1800 { return }
+        try? meta.setMeta("notify.\(key)", String(timestamp))
+        let since = elapsed < 60 ? "" : " · first failure \(Int(elapsed / 60)) min ago"
+        let body = "\(accountID) · \(reason)\(since)"
         _ = await post(id: "dedup-\(key)", title: title, body: body)
-        await serviceAlert(title, accountID: accountID)
+        await mirrorAlert("\(title) · \(body)")
     }
 
-    private func serviceAlert(_ title: String, accountID: String) async {
-        // Only fixed service names and the configured ID may leave the Mac.
-        await mirrorAlert("\(title) · \(accountID)")
+    private func recovered(key: String, pending: String, title: String, body: String) async {
+        guard !Task.isCancelled else { return }
+        if let start = try? meta.meta(pending), !start.isEmpty { try? meta.setMeta(pending, "") }
+        guard let last = try? meta.meta("notify.\(key)"), !last.isEmpty else { return }
+        try? meta.setMeta("notify.\(key)", "")
+        _ = await post(id: "restored-\(key)", title: title, body: body)
+        await mirrorAlert("\(title) · \(body)")
     }
 
     func mirrorAlert(_ text: String) async {
@@ -107,37 +124,42 @@ final class Notifier {
         if telegram.isConfigured { await telegram.send(text) }
     }
 
+    // Only fixed explanations go into service alerts. Never forward a
+    // model response, server error, host, or message text to Telegram.
+    enum ModelIssue: String {
+        case unreachable = "Cannot reach the local model server"
+        case timeout = "The local model request timed out"
+        case authorization = "Model server rejected access. Check the API key"
+        case server = "Model server rejected the request. Check the activity log"
+        case invalid = "Model replied without a usable result"
+        case limit = "Model reached its output limit without a usable decision"
+    }
+
+    func modelFailed(accountID: String, issue: ModelIssue, now: Date = Date()) async {
+        await failure(key: "model", pending: "notify.pendingModel", delay: settings.settings.notifications.modelDelay,
+                      title: "Local model processing delayed", accountID: accountID,
+                      reason: issue.rawValue, now: now)
+    }
+
     func modelRestored(accountID: String) async {
-        guard let last = try? meta.meta("notify.model"), !last.isEmpty else { return }
-        try? meta.setMeta("notify.model", "")
-        let title = "Local model restored"
-        await post(id: "model-restored", title: title, body: accountID)
-        await serviceAlert(title, accountID: accountID)
+        await recovered(key: "model", pending: "notify.pendingModel", title: "Local model processing resumed",
+                        body: "Valid result received for \(accountID)")
     }
 
     func connectionLost(accountID: String, host: String, error: String, now: Date = Date()) async {
-        guard !Task.isCancelled else { return }
-        // Confirm on a failed sync after the grace period. A timer alone
-        // cannot tell whether an idle mailbox is still unreachable.
-        let pending = "notify.pendingConnection.\(accountID)"
-        let timestamp = now.timeIntervalSince1970
-        if let started = try? meta.meta(pending).flatMap(Double.init), started <= timestamp {
-            guard timestamp - started >= 120 else { return }
-        } else {
-            try? meta.setMeta(pending, String(timestamp))
-            return
-        }
-        await postDeduped(key: "conn.\(accountID)", title: "Mail connection lost",
-                          body: "\(accountID) (\(host)): \(error)", accountID: accountID)
+        let detail = error.lowercased()
+        let reason: String
+        if detail.contains("timeout") || detail.contains("timed out") { reason = "Mail server timed out" }
+        else if detail.contains("reset by peer") || detail.contains("closed") || detail.contains("end of stream") {
+            reason = "Connection closed unexpectedly"
+        } else { reason = "Sync failed. Check the activity log" }
+        await failure(key: "conn.\(accountID)", pending: "notify.pendingConnection.\(accountID)",
+                      delay: settings.settings.notifications.mailDelay, title: "Mail sync delayed",
+                      accountID: accountID, reason: reason, now: now)
     }
 
     func connectionRestored(accountID: String) async {
-        try? meta.setMeta("notify.pendingConnection.\(accountID)", "")
-        let key = "conn.\(accountID)"
-        guard let value = try? meta.meta("notify.\(key)"), !value.isEmpty else { return }   // never lost → nothing to restore
-        try? meta.setMeta("notify.\(key)", "")
-        _ = await post(id: "restored-\(accountID)", title: "Mail connection restored",
-                       body: "\(accountID) is syncing again")
-        await serviceAlert("Mail connection restored", accountID: accountID)
+        await recovered(key: "conn.\(accountID)", pending: "notify.pendingConnection.\(accountID)",
+                        title: "Mail sync restored", body: accountID)
     }
 }

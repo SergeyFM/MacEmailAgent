@@ -1,5 +1,9 @@
 # MacEmailAgent development history
 
+## 0.42.23
+
+Agent chat opens at the latest message. Added /t, /r, /w and detailed report listings via /rf or /reportfull. Mail sync and model processing have independent alert delays and clearer reasons.
+
 ## 0.42.22
 
 Published guide refresh for the changes since 0.42.9. Six demo screenshots, an annotated unified inbox and a comparison of chat time windows also ship in the offline guide.

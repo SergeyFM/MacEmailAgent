@@ -1133,6 +1133,13 @@ final class SettingsPaneController: NSViewController {
         contentStack.addArrangedSubview(sectionLabel("macOS notifications"))
         contentStack.addArrangedSubview(labeledCheck("Enabled", draft.notifications.enabled) { [weak self] v in self?.draft.notifications.enabled = v })
         contentStack.addArrangedSubview(labeledCheck("Play sound", draft.notifications.playSound) { [weak self] v in self?.draft.notifications.playSound = v })
+        contentStack.addArrangedSubview(sectionLabel("Alert delays"))
+        contentStack.addArrangedSubview(labeledStepper("Mail sync (minutes)", draft.notifications.mailDelay, min: 0, max: 1440) { [weak self] in self?.draft.notifications.mailAlertDelayMinutes = Int($0) })
+        contentStack.addArrangedSubview(labeledStepper("Local model (minutes)", draft.notifications.modelDelay, min: 0, max: 1440) { [weak self] in self?.draft.notifications.modelAlertDelayMinutes = Int($0) })
+        let note = NSTextField(wrappingLabelWithString: "Alert on the next failed check after the delay. A successful check clears the wait. Use 0 for immediate alerts. Applies to Mac, Agent chat and Telegram.")
+        note.font = .systemFont(ofSize: 12)
+        note.textColor = .secondaryLabelColor
+        contentStack.addArrangedSubview(note)
         contentStack.addArrangedSubview(sectionLabel("Scheduled summary"))
         contentStack.addArrangedSubview(labeledCheck("Send a summary when the agent runs", draft.notifications.dailyReportEnabled) { [weak self] v in self?.draft.notifications.dailyReportEnabled = v })
         contentStack.addArrangedSubview(labeledPopup("Frequency", ["Daily","Weekly"], draft.notifications.reportPeriod.capitalized) { [weak self] v in

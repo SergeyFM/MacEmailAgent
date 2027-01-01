@@ -66,14 +66,15 @@ Continue writing, replying and forwarding in your usual email app. MacEmailAgent
 
 ## Chat commands
 
-Press **⌘L** to open Agent chat. Try **“What emails today?”** for a list, **“What are my new emails about?”** for a briefing, or **“Why did you move #6A?”** for the reasoning behind one decision. Use an ID from your own mailbox.
+Press **⌘L** to open Agent chat at the newest message. Scroll up to read older messages without losing your place during refresh. Try **“What emails today?”** for a list, **“What are my new emails about?”** for a briefing, or **“Why did you move #6A?”** for the reasoning behind one decision. Use an ID from your own mailbox.
 
 | Ask or type | What happens |
 | --- | --- |
-| What emails today? · `/today` | Sync and list messages dated from 00:00 today in the Mac’s time zone, up to 50 per Inbox and Spam folder per account. |
-| Check new messages and give me a report · `/week` | Sync and summarize Inbox mail and list Spam by ID and subject from 00:00 seven calendar days ago through now. The default is six messages per folder and account. Inbox excerpts appear if the model is unavailable. |
+| What emails today? · `/today` or `/t` | Sync and list messages dated from 00:00 today in the Mac’s time zone, up to 50 per Inbox and Spam folder per account. |
+| Check new messages and give me a report · `/week` or `/w` | Sync and summarize Inbox mail and list Spam by ID and subject from 00:00 seven calendar days ago through now. The default is six messages per folder and account. Inbox excerpts appear if the model is unavailable. |
 | What is EC1 about? · `EC1` · `#EC1` · `/EC1` | Show the account, folder, read status, Done status and star, then summarize the message. |
-| `/report` | Extend the last delivered report through now without resetting counts. At 11 AM after a normal 8 AM daily report, this covers 27 hours. |
+| `/report` or `/r` | Extend the last delivered report through now without resetting counts. At 11 AM after a normal 8 AM daily report, this covers 27 hours. |
+| `/reportfull` or `/rf` | List arrivals from the same extended report window, grouped by account and current folder, including Spam. Use a message ID to read more. Older mail moved to Spam counts as a move only. |
 | Show my mailboxes · `/mailboxes` | Lists accounts, folders and cached message counts. |
 | Check email · `/check` | Syncs all accounts without sorting. Reports the time, number of accounts checked and new Inbox arrivals, then shows recent mail. |
 | Run the agent · `/run` | Requests a full sync and processing pass. Use `/status` for progress. |
@@ -193,25 +194,29 @@ Opening links launches an external app. Mail sync and body downloads still conta
 
 ## Reports and Telegram
 
-At 11 AM, **/today** starts at midnight. **/report** includes the period covered by your last delivered report plus the hours since delivery. **/week** starts at midnight seven calendar days ago. Here’s how those windows compare on a normal day with an 8 AM report.
+**Want to check what went to Spam after your morning report?** Type `/rf` in Agent chat or your connected Telegram chat. Find the Spam folder under each account, then send a message ID like `/ED6` for a summary. If a message has moved, look in its current folder. The report flags arrivals whose details are no longer available.
 
-![At 11 AM, today covers 11 hours, report covers 27 hours and week covers seven days plus 11 hours](img/guide/report-windows.png)
+With an 8 AM daily report, asking at 11 AM gives you 27 hours of activity with `/r` or `/rf`. Both include the last delivered report plus three more hours. Neither resets the counters for tomorrow.
+
+![At 11 AM, today covers 11 hours, report and reportfull cover 27 hours and week covers seven days plus 11 hours](img/guide/report-windows.png)
 
 In **Settings → Alerts & reports**, choose daily or weekly reports and set **Report time** (default 8 AM local time). With the timer on, the agent checks at the scheduled time. Delivery follows a successful run and can be later if the Mac is asleep or the agent is busy. Each report shows its local start and end times and elapsed hours since the previous successful report (normally 24 hours for daily reports). It counts arrivals and Spam moves in that interval. Moving older messages can make the move count higher than arrivals. It also lists new messages still in Inbox, with ★ for Attention. Agent chat keeps a copy. Counts carry forward if delivery fails on every enabled channel.
 
-![Alerts and reports settings with the local daily report time set to 8 AM](img/guide/reports.png)
+![Alerts and reports settings with separate ten-minute delays for mail and model alerts and a daily report at 8 AM](img/guide/reports.png)
 
 **Today and the scheduled report cover different periods.** Today counts messages dated since local midnight that are still in Inbox or Spam. The report counts arrivals and Spam moves since the previous successful report.
 
 ### Connection alerts
 
-Agent chat records mail connection alerts, local model alerts and Attention notifications. A failed mail sync starts a two-minute grace period for that account. The first failed sync at or after two minutes triggers an alert. If the next sync succeeds before any alert goes out, both notices stay silent. After an alert, the first successful sync posts one recovery notice. The Activity log shows failures immediately.
+Agent chat records mail connection alerts, local model alerts and Attention notifications. Set **Settings → Alerts & reports → Alert delays** separately for mail sync and local model processing. Both default to 10 minutes and accept 0–1,440 minutes. Set either to 0 for immediate alerts. A failure is logged immediately. The next failed attempt at or after the delay triggers a notice. A successful attempt clears the wait and only announces recovery if a notice went out. Repeated failure alerts are limited to one every 30 minutes. The delay changes when you get notified, leaving the check schedule unchanged.
+
+Mail sync is tracked per account. The local model is shared across accounts. A model can be running but run out of output tokens before it returns a sorting decision. The alert distinguishes an unusable reply from a timeout or unreachable server. A valid processing result clears the alert.
 
 ### Get alerts on your phone
 
 Open **Settings → Telegram → Open BotFather**. Use `/newbot` to create a dedicated bot. Paste the token in Settings, open the new bot and tap Start. Click **Verify bot and find chats**, choose a conversation and save. This reads recent updates without sending a test message. You can enter the chat ID manually. Clear both fields to disconnect.
 
-**Telegram delivery leaves your Mac.** Attention alerts include the account, message ID, sender, subject and reason. Connection and model alerts include only service status and the account ID.
+**Telegram delivery leaves your Mac.** Attention alerts include the account, message ID, sender, subject and reason. Connection and model alerts include the account ID, service status, a short fixed explanation and elapsed minutes when available.
 
 ### Ask questions from Telegram
 

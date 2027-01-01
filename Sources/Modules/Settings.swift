@@ -270,6 +270,10 @@ struct NotificationSettings: Codable, Equatable {
     }
     var telegramBaseURL: String = "https://api.telegram.org"
     var dailyReportEnabled: Bool = true
+    var mailAlertDelayMinutes: Int?
+    var modelAlertDelayMinutes: Int?
+    var mailDelay: Int { mailAlertDelayMinutes ?? 10 }
+    var modelDelay: Int { modelAlertDelayMinutes ?? 10 }
     var dailyReportHour: Int = 8        // local time, 0...23
     var dailyReportMinute: Int = 0      // 0...59
     var reportPeriod: String = "daily"  // daily | weekly (digest variants)
@@ -452,6 +456,9 @@ struct AppSettings: Codable, Equatable {
         }
         if !notifications.telegramBotToken.isEmpty && !SetupDiscovery.validTelegramBase(notifications.telegramBaseURL) {
             issues.append("Use https://api.telegram.org or a local Telegram endpoint.")
+        }
+        if ![notifications.mailDelay, notifications.modelDelay].allSatisfy({ (0...1440).contains($0) }) {
+            issues.append("Alert delays must be between 0 and 1440 minutes.")
         }
         if !(0...23).contains(notifications.dailyReportHour) { issues.append("Notifications: report hour must be 0...23.") }
         if !(0...59).contains(notifications.dailyReportMinute) { issues.append("Notifications: report minute must be 0...59.") }

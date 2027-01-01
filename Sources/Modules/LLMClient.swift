@@ -18,6 +18,7 @@ struct LLMResponse {
     var latencySeconds: Double = 0
     var tokensIn: Int? = nil
     var tokensOut: Int? = nil
+    var hitOutputLimit = false
 }
 
 struct LLMMessage {
@@ -227,6 +228,8 @@ final class LLMClient: @unchecked Sendable {
               let message = first["message"] as? [String: Any] else {
             throw LLMError.badResponse("no choices")
         }
+        result.hitOutputLimit = first["finish_reason"] as? String == "length" ||
+            (body["max_tokens"] as? Int).map { (result.tokensOut ?? 0) >= $0 } == true
         result.text = (message["content"] as? String) ?? ""
         if let tcs = message["tool_calls"] as? [[String: Any]] {
             for (i, tc) in tcs.enumerated() {

@@ -2879,10 +2879,15 @@ final class MainViewController: NSViewController {
         return logPanel!
     }
 
+    func showNewestChatIfVisible() {
+        if chatVisible { chatPanel?.showNewest() }
+    }
+
     private func toggleChatPanel() {
         chatVisible.toggle()
-        if chatVisible { ensureChatPanel().refresh() }
+        if chatVisible { _ = ensureChatPanel() }
         relayoutMiddlePanels()
+        showNewestChatIfVisible()
         ctx.log.append(category: "chat", message: chatVisible ? "chat panel opened" : "chat panel closed")
     }
 

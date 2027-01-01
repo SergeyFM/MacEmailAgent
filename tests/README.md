@@ -65,3 +65,8 @@ Run `python3 tools/release.py` after rebuilding and regenerating the HTML. The p
 ## Unified mailboxes
 
 Run `bash tests/unified-mailboxes.sh` in a macOS GUI session. It drives AppKit controls in a temporary profile with two loopback IMAP fixtures on ports 31941 and 31942. It checks matching UIDs, localized folder roles, search, mode switching, safe mixed selections, drag and drop, Delete, server destinations and first-use POP3 spam filing.
+
+
+## Reports, alerts and chat
+
+Run `bash tools/run-smoke.sh` after building. The mock services exercise the chat shortcuts, report counters, message IDs after Spam moves, and delayed failure and recovery notices. The alert checks use simulated timestamps. Run `bash tests/cases/21_log_panel_fits.sh` to check that reopening chat shows the newest message and refreshing preserves a manual scroll position.

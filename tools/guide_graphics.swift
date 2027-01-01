@@ -64,15 +64,18 @@ try page("features", 922) {
     call(2,155,"Block web","requests",0.907,0.085)
     call(3,772,"See today’s","totals",0.504,0.984)
 }
-try page("report-windows", 526) {
+try page("report-windows", 642) {
     label("Which messages count?",48,24,55,.heavy)
     label("Example at 11 AM with daily reports delivered at 8 AM",50,99,31,.medium)
-    for (i,row) in [("/today","Since midnight today","11 hours"),("/report","From yesterday at 8 AM through now","27 hours"),("/week","From midnight seven days ago through now","7 days + 11 hours")].enumerated() {
+    for (i,row) in [("/today   /t","Mail dated today since midnight","11 hours"),
+                    ("/report   /r","Arrivals and moves since 8 AM yesterday","27 hours"),
+                    ("/reportfull   /rf","Same arrivals listed by current folder","27 hours"),
+                    ("/week   /w","Since midnight seven calendar days ago","7 days + 11 hours")].enumerated() {
         let y=CGFloat(164+i*116)
         box(42,y,1516,98,0xffffff)
-        box(42,y,244,98,palette[i])
-        label(row.0,76,y+25,38)
-        label(row.1,324,y+28,34,.medium)
+        box(42,y,296,98,palette[i])
+        label(row.0,68,y+28,34)
+        label(row.1,366,y+30,32,.medium)
         label(row.2,1220,y+28,34)
     }
 }

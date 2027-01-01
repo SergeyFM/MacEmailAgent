@@ -50,6 +50,21 @@ import AppKit
             precondition(table.view(atColumn: col, row: 0, makeIfNecessary: true)?.toolTip == "Private hover test")
         }
         print("PASS mail and Settings tooltip owners isolated on section changes, resize and reopen")
+        for i in 1...80 { try ctx.store.addChatMessage(role: "assistant", content: "Demo message \(i)") }
+        for _ in 0..<2 {
+            main.toggleChatPanelFromMenu()
+            root.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            let chat = tree(root).compactMap { $0 as? ChatPanelView }.first!
+            let text = tree(chat).compactMap { $0 as? NSTextView }.first { $0.string.contains("Demo message 80") }!
+            precondition(text.visibleRect.minY > 0 && text.visibleRect.maxY >= text.bounds.maxY - 25)
+            text.scrollToBeginningOfDocument(nil)
+            text.enclosingScrollView?.layoutSubtreeIfNeeded()
+            chat.refresh()
+            precondition(text.visibleRect.minY < 10)
+            main.toggleChatPanelFromMenu()
+        }
+        print("PASS chat follows newest on open and preserves manual scroll")
         for size in [NSSize(width: 1250, height: 780), NSSize(width: 1080, height: 540)] {
             window.setContentSize(size)
             root.layoutSubtreeIfNeeded()

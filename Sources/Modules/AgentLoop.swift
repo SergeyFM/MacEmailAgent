@@ -660,9 +660,8 @@ final class AgentLoop {
                     try await learnCorrection(m, spam: m.mailbox == spamMB)
                     await ctx.notifier.modelRestored(accountID: m.accountID)
                 } catch {
-                    if error is ModelUnavailable && !stopImmediate {
-                        await ctx.notifier.postDeduped(key: "model", title: "Local model failed",
-                            body: "\(m.accountID) · learning pending", accountID: m.accountID)
+                    if let failure = error as? ModelUnavailable, !stopImmediate {
+                        await ctx.notifier.modelFailed(accountID: m.accountID, issue: failure.issue)
                     }
                     throw error
                 }
@@ -734,6 +733,7 @@ final class AgentLoop {
     static let passToolNames: [String] = []
 
     private struct ModelUnavailable: Error, CustomStringConvertible {
+        let issue: Notifier.ModelIssue
         let description: String
     }
 
@@ -744,7 +744,14 @@ final class AgentLoop {
         } catch {
             try Task.checkCancellation()
             if error is URLError || error is LLMClient.LLMError {
-                throw ModelUnavailable(description: "Local model unavailable · \(error)")
+                let issue: Notifier.ModelIssue
+                switch error {
+                case let e as URLError: issue = e.code == .timedOut ? .timeout : .unreachable
+                case LLMClient.LLMError.http(let code, _): issue = [401, 403].contains(code) ? .authorization : .server
+                case LLMClient.LLMError.badResponse: issue = .invalid
+                default: issue = .server
+                }
+                throw ModelUnavailable(issue: issue, description: "\(issue.rawValue) · \(error)")
             }
             throw error
         }
@@ -859,6 +866,7 @@ final class AgentLoop {
             return try await self.modelRequest(messages, verdict: verdict)
         }
         if !input.fired.isEmpty { ctx.log.append(category: "guard", message: "guardrails #\(m.shortHex) \(input.fired)") }
+        var invalidResult = Notifier.ModelIssue.invalid
         do {
             var messages = input.messages
             var evidence = input.evidence
@@ -887,13 +895,16 @@ final class AgentLoop {
                 Return exactly {"verdict":"LABEL","reason":"EXPLANATION"} replacing LABEL with spam, ordinary or important and EXPLANATION with one sentence. No other fields or surrounding text.
                 """)
                 let retry = try await request(messages, verdict: true)
+                if retry.hitOutputLimit { invalidResult = .limit }
                 decision = try Self.parseVerdict(retry.text, uid: m.uid)
             }
             if evaluation == nil { await ctx.notifier.modelRestored(accountID: m.accountID) }
             return (decision.kind, decision.reason, evidence)
         } catch {
-            if evaluation == nil && !stopImmediate {
-                await ctx.notifier.postDeduped(key: "model", title: "Local model failed", body: "\(m.accountID) · mail pending: \(error)", accountID: m.accountID)
+            if evaluation == nil && !stopImmediate && !(error is CancellationError) {
+                let issue = (error as? ModelUnavailable)?.issue ?? invalidResult
+                ctx.log.append(category: "errors", level: .warn, message: "Model processing delayed · " + issue.rawValue)
+                await ctx.notifier.modelFailed(accountID: m.accountID, issue: issue)
             }
             throw error
         }

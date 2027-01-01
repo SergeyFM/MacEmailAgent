@@ -153,6 +153,18 @@ final class ChatPanelView: NSView {
         }
     }
 
+    func showNewest() {
+        refresh()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window != nil else { return }
+            self.window?.contentView?.layoutSubtreeIfNeeded()
+            if let container = self.transcript.textContainer {
+                self.transcript.layoutManager?.ensureLayout(for: container)
+            }
+            self.transcript.scrollToEndOfDocument(nil)
+        }
+    }
+
     func refresh() {
         let today = Calendar.current.startOfDay(for: Date())
         guard let latestRow = try? ctx.store.chatHistory(limit: 1).last,
